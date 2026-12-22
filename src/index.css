@@ -1,0 +1,67 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-navy-50: #f3f6fa;
+  --color-navy-100: #e5ecf4;
+  --color-navy-200: #c8d6e5;
+  --color-navy-300: #9bb3cd;
+  --color-navy-400: #5c82ad;
+  --color-navy-500: #2c5e96;
+  --color-navy-600: #1b4374;
+  --color-navy-700: #13345c;
+  --color-navy-800: #0f294a;
+  --color-navy-900: #0b1f3a;
+  --color-navy-950: #071528;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  button, a, input, textarea, select {
+    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Smooth fade-in for dialogs & unlocked stage */
+@keyframes vault-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-vault-in {
+  animation: vault-fade-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-vault-in {
+    animation: none;
+  }
+}
+
+@media print {
+  body {
+    display: none !important;
+  }
+}

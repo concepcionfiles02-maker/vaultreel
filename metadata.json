@@ -1,0 +1,6 @@
+{
+  "name": "VaultReel",
+  "description": "Create PIN-protected viewer links for Google Drive videos that work anytime, even when the admin page is closed.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
