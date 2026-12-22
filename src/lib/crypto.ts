@@ -1,4 +1,8 @@
-import { AdminPasscodeRecord, EncryptedVideoPayload } from '../types';
+import {
+  AdminPasscodeRecord,
+  EncryptedVideoPayload,
+  PlaylistVideoItem,
+} from '../types';
 import { DRIVE_FILE_ID_REGEX } from './drive';
 
 const PBKDF2_ITERATIONS = 120000;
@@ -7,6 +11,8 @@ const SALT_BYTES_ADMIN = 16;
 const IV_BYTES = 12;
 const TOKEN_V1 = 'v1';
 const TOKEN_V2 = 'v2';
+const TOKEN_V3 = 'v3';
+export const MAX_PLAYLIST_ITEMS = 25;
 
 interface TokenEnvelopeV1 {
   s: string; // base64url salt
@@ -153,9 +159,92 @@ function unpackCompactPayload(rawText: string): EncryptedVideoPayload | null {
   };
 }
 
+function packPlaylistPayload(payload: EncryptedVideoPayload): string {
+  const expMinutes =
+    payload.expiresAt && !Number.isNaN(Date.parse(payload.expiresAt))
+      ? Math.floor(Date.parse(payload.expiresAt) / 60000)
+      : 0;
+
+  const items = (payload.playlist || [])
+    .filter((item) => DRIVE_FILE_ID_REGEX.test(item.fileId))
+    .slice(0, MAX_PLAYLIST_ITEMS)
+    .map((item, idx) => [
+      item.fileId,
+      (item.title.trim() || `Video ${idx + 1}`).slice(0, 100),
+    ]);
+
+  const tuple: unknown[] = [
+    payload.title.slice(0, 140),
+    items,
+    expMinutes,
+    payload.watermark ? payload.watermark.slice(0, 80) : '',
+    payload.note ? payload.note.slice(0, 400) : '',
+    payload.publicLabel ? payload.publicLabel.slice(0, 80) : '',
+  ];
+
+  while (
+    tuple.length > 2 &&
+    (tuple[tuple.length - 1] === '' || tuple[tuple.length - 1] === 0)
+  ) {
+    tuple.pop();
+  }
+
+  return JSON.stringify(tuple);
+}
+
+function unpackPlaylistPayload(rawText: string): EncryptedVideoPayload | null {
+  const parsed = JSON.parse(rawText) as unknown;
+  if (!Array.isArray(parsed) || parsed.length < 2) return null;
+
+  const title = typeof parsed[0] === 'string' ? parsed[0].trim() : '';
+  const rawItems = parsed[1];
+  if (!title || !Array.isArray(rawItems) || rawItems.length === 0) return null;
+
+  const playlist: PlaylistVideoItem[] = [];
+  for (let i = 0; i < Math.min(rawItems.length, MAX_PLAYLIST_ITEMS); i++) {
+    const entry = rawItems[i];
+    if (!Array.isArray(entry) || entry.length < 1) continue;
+    const fileId = typeof entry[0] === 'string' ? entry[0] : '';
+    if (!DRIVE_FILE_ID_REGEX.test(fileId)) continue;
+    const itemTitle =
+      typeof entry[1] === 'string' && entry[1].trim().length > 0
+        ? entry[1].trim().slice(0, 100)
+        : `Video ${playlist.length + 1}`;
+    playlist.push({ fileId, title: itemTitle });
+  }
+
+  if (playlist.length === 0) return null;
+
+  const expMinutes = typeof parsed[2] === 'number' && parsed[2] > 0 ? parsed[2] : 0;
+  const expiresAt = expMinutes > 0 ? new Date(expMinutes * 60000).toISOString() : null;
+  const watermark =
+    typeof parsed[3] === 'string' && parsed[3].trim().length > 0
+      ? parsed[3].slice(0, 80)
+      : undefined;
+  const note =
+    typeof parsed[4] === 'string' && parsed[4].trim().length > 0
+      ? parsed[4].slice(0, 400)
+      : undefined;
+  const publicLabel =
+    typeof parsed[5] === 'string' && parsed[5].trim().length > 0
+      ? parsed[5].slice(0, 80)
+      : undefined;
+
+  return {
+    fileId: playlist[0].fileId,
+    title: title.slice(0, 140),
+    playlist,
+    expiresAt,
+    watermark,
+    note,
+    publicLabel,
+    createdAt: new Date().toISOString(),
+  };
+}
+
 /**
- * Encrypts a single video payload with the admin's PIN using PBKDF2-SHA256 + AES-256-GCM.
- * Returns a compact v2 binary-packed URL-safe token (~60% shorter than v1 JSON wrapping).
+ * Encrypts a single video (v2) or ordered playlist (v3) payload with the admin's PIN
+ * using PBKDF2-SHA256 + AES-256-GCM.
  */
 export async function encryptVideoPayload(
   payload: EncryptedVideoPayload,
@@ -170,7 +259,19 @@ export async function encryptVideoPayload(
   if (cleanPin.length < 4 || cleanPin.length > 24) {
     throw new Error('PIN code must be between 4 and 24 characters.');
   }
-  if (!DRIVE_FILE_ID_REGEX.test(payload.fileId)) {
+
+  const isPlaylist = Array.isArray(payload.playlist) && payload.playlist.length >= 2;
+  if (isPlaylist) {
+    const validItems = payload.playlist!.filter((item) =>
+      DRIVE_FILE_ID_REGEX.test(item.fileId)
+    );
+    if (validItems.length < 2) {
+      throw new Error('Playlist needs at least 2 valid Google Drive video links.');
+    }
+    if (validItems.length > MAX_PLAYLIST_ITEMS) {
+      throw new Error(`Playlist supports up to ${MAX_PLAYLIST_ITEMS} videos per link.`);
+    }
+  } else if (!DRIVE_FILE_ID_REGEX.test(payload.fileId)) {
     throw new Error('Invalid Google Drive file ID.');
   }
 
@@ -179,7 +280,9 @@ export async function encryptVideoPayload(
   const key = await deriveAesKey(cleanPin, salt, PBKDF2_ITERATIONS, ['encrypt']);
 
   const encoder = new TextEncoder();
-  const plaintext = encoder.encode(packCompactPayload(payload));
+  const plaintext = encoder.encode(
+    isPlaylist ? packPlaylistPayload(payload) : packCompactPayload(payload)
+  );
   const encryptedBuffer = await globalThis.crypto.subtle.encrypt(
     { name: 'AES-GCM', iv: toArrayBuffer(iv) },
     key,
@@ -194,40 +297,45 @@ export async function encryptVideoPayload(
   packed.set(cipherBytes, salt.byteLength + iv.byteLength);
 
   const body = bytesToBase64Url(packed);
+  const prefix = isPlaylist ? TOKEN_V3 : TOKEN_V2;
 
   if (payload.publicLabel && payload.publicLabel.trim().length > 0) {
     const labelB64 = bytesToBase64Url(
       encoder.encode(payload.publicLabel.trim().slice(0, 80))
     );
-    return `${TOKEN_V2}.${body}.${labelB64}`;
+    return `${prefix}.${body}.${labelB64}`;
   }
 
-  return `${TOKEN_V2}.${body}`;
+  return `${prefix}.${body}`;
 }
 
 /**
- * Reads only the unencrypted structural metadata (validity & optional public label)
- * without revealing the encrypted Drive file ID or video title. Supports both v2 and legacy v1.
+ * Reads only the unencrypted structural metadata (validity, optional public label, & kind)
+ * without revealing the encrypted Drive file IDs or titles. Supports v3, v2, and legacy v1.
  */
 export function inspectTokenEnvelope(token: string): {
   valid: boolean;
   publicLabel: string | null;
+  isPlaylist: boolean;
 } {
   try {
     const trimmed = token.trim();
     const parts = trimmed.split('.');
 
-    if (parts[0] === TOKEN_V2 && (parts.length === 2 || parts.length === 3)) {
+    if (
+      (parts[0] === TOKEN_V2 || parts[0] === TOKEN_V3) &&
+      (parts.length === 2 || parts.length === 3)
+    ) {
       const packed = base64UrlToBytes(parts[1]);
       // Minimum length: salt(12) + iv(12) + GCM tag(16) + minimal plaintext(~16)
       if (packed.byteLength < SALT_BYTES_V2 + IV_BYTES + 24) {
-        return { valid: false, publicLabel: null };
+        return { valid: false, publicLabel: null, isPlaylist: false };
       }
       let label: string | null = null;
       if (parts.length === 3 && parts[2].length > 0) {
         label = new TextDecoder().decode(base64UrlToBytes(parts[2])).trim().slice(0, 80) || null;
       }
-      return { valid: true, publicLabel: label };
+      return { valid: true, publicLabel: label, isPlaylist: parts[0] === TOKEN_V3 };
     }
 
     if (parts[0] === TOKEN_V1 && parts.length === 2) {
@@ -241,18 +349,18 @@ export function inspectTokenEnvelope(token: string): {
         env.iv.length < 8 ||
         env.c.length < 16
       ) {
-        return { valid: false, publicLabel: null };
+        return { valid: false, publicLabel: null, isPlaylist: false };
       }
       const label =
         typeof env.p === 'string' && env.p.trim().length > 0
           ? env.p.trim().slice(0, 80)
           : null;
-      return { valid: true, publicLabel: label };
+      return { valid: true, publicLabel: label, isPlaylist: false };
     }
 
-    return { valid: false, publicLabel: null };
+    return { valid: false, publicLabel: null, isPlaylist: false };
   } catch {
-    return { valid: false, publicLabel: null };
+    return { valid: false, publicLabel: null, isPlaylist: false };
   }
 }
 
@@ -274,8 +382,11 @@ export async function decryptVideoPayload(
   const trimmed = token.trim();
   const parts = trimmed.split('.');
 
-  // Compact v2 format
-  if (parts[0] === TOKEN_V2 && (parts.length === 2 || parts.length === 3)) {
+  // Compact v2 (single video) and v3 (ordered playlist) formats
+  if (
+    (parts[0] === TOKEN_V2 || parts[0] === TOKEN_V3) &&
+    (parts.length === 2 || parts.length === 3)
+  ) {
     let packed: Uint8Array;
     try {
       packed = base64UrlToBytes(parts[1]);
@@ -298,9 +409,11 @@ export async function decryptVideoPayload(
         toArrayBuffer(ciphertext)
       );
 
-      const unpacked = unpackCompactPayload(
-        new TextDecoder().decode(decryptedBuffer)
-      );
+      const decodedText = new TextDecoder().decode(decryptedBuffer);
+      const unpacked =
+        parts[0] === TOKEN_V3
+          ? unpackPlaylistPayload(decodedText)
+          : unpackCompactPayload(decodedText);
       if (!unpacked) {
         return { ok: false, reason: 'invalid_token' };
       }

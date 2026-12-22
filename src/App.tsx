@@ -59,6 +59,7 @@ export default function App() {
   const [settings, setSettings] = useState<AdminSettings>(() => loadSettings());
 
   const [selectedDriveVideo, setSelectedDriveVideo] = useState<DriveVideoFile | null>(null);
+  const [selectedPlaylistVideos, setSelectedPlaylistVideos] = useState<DriveVideoFile[]>([]);
   const [shareModalLink, setShareModalLink] = useState<SharedVideoLink | null>(null);
   const [previewToken, setPreviewToken] = useState<string | null>(null);
 
@@ -142,6 +143,7 @@ export default function App() {
     setDriveError(null);
     setDriveAuthExpired(false);
     setSelectedDriveVideo(null);
+    setSelectedPlaylistVideos([]);
     setShareModalLink(null);
     setPreviewToken(null);
     setNeedsAuth(true);
@@ -360,6 +362,11 @@ export default function App() {
               setSelectedDriveVideo(video);
               setActiveTab('create');
             }}
+            onCreatePlaylist={(videos) => {
+              setSelectedDriveVideo(null);
+              setSelectedPlaylistVideos(videos);
+              setActiveTab('create');
+            }}
             onGoToPasteLink={() => {
               setSelectedDriveVideo(null);
               setActiveTab('create');
@@ -383,8 +390,10 @@ export default function App() {
         {activeTab === 'create' && (
           <CreateLinkPanel
             selectedDriveVideo={selectedDriveVideo}
+            selectedPlaylistVideos={selectedPlaylistVideos}
             settings={settings}
             onClearSelected={() => setSelectedDriveVideo(null)}
+            onClearPlaylistSelected={() => setSelectedPlaylistVideos([])}
             onLinkCreated={handleLinkCreated}
             onPreviewToken={(token) => setPreviewToken(token)}
             onOpenShareModal={(link) => setShareModalLink(link)}

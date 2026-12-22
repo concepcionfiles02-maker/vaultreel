@@ -22,7 +22,7 @@ export function getViewerTokenFromLocation(): string | null {
       if (fromHash && fromHash.trim().length > 0) {
         return cleanExtractedToken(fromHash);
       }
-      if (hash.startsWith('v1.') || hash.startsWith('v2.')) {
+      if (hash.startsWith('v1.') || hash.startsWith('v2.') || hash.startsWith('v3.')) {
         return cleanExtractedToken(hash);
       }
     }

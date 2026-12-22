@@ -1,8 +1,17 @@
-export interface EncryptedVideoPayload {
+export interface PlaylistVideoItem {
   /** Strictly validated Google Drive file ID */
   fileId: string;
-  /** Video title shown after unlocking */
+  /** Video title shown in the playlist queue */
   title: string;
+}
+
+export interface EncryptedVideoPayload {
+  /** Strictly validated Google Drive file ID (first video for playlists) */
+  fileId: string;
+  /** Video or playlist title shown after unlocking */
+  title: string;
+  /** Optional ordered list of videos for sequential playlist links */
+  playlist?: PlaylistVideoItem[];
   /** Optional message/note from admin to viewer */
   note?: string;
   /** Optional subtle watermark text displayed inside the player frame */
@@ -32,6 +41,9 @@ export interface SharedVideoLink {
   expiresAt: string | null;
   /** Original Drive URL supplied by admin for convenience */
   sourceUrl: string;
+  /** Optional count & ordered items for saved playlist links */
+  playlistCount?: number;
+  playlist?: PlaylistVideoItem[];
 }
 
 export interface DrivePermission {

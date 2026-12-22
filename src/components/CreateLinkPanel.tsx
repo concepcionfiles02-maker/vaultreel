@@ -12,16 +12,23 @@ import {
   Check,
   Play,
   QrCode,
+  ListVideo,
+  Plus,
+  ArrowUp,
+  ArrowDown,
+  X,
 } from 'lucide-react';
 import {
   AdminSettings,
   DriveVideoFile,
   ExpirationPreset,
+  PlaylistVideoItem,
   SharedVideoLink,
 } from '../types';
 import { buildSafeDriveViewUrl, parseDriveUrl } from '../lib/drive';
 import { isSharedAnyoneWithLink } from '../lib/driveApi';
 import {
+  MAX_PLAYLIST_ITEMS,
   encryptVideoPayload,
   generateId,
   generateSecurePin,
@@ -34,13 +41,17 @@ import {
 
 interface CreateLinkPanelProps {
   selectedDriveVideo: DriveVideoFile | null;
+  selectedPlaylistVideos: DriveVideoFile[];
   settings: AdminSettings;
   onClearSelected: () => void;
+  onClearPlaylistSelected: () => void;
   onLinkCreated: (link: SharedVideoLink) => void;
   onPreviewToken: (token: string) => void;
   onOpenShareModal: (link: SharedVideoLink) => void;
   onBackToDrive: () => void;
 }
+
+type CreateMode = 'single' | 'playlist';
 
 function computeExpiryIso(preset: ExpirationPreset, customValue: string): string | null {
   const now = Date.now();
@@ -58,17 +69,40 @@ function computeExpiryIso(preset: ExpirationPreset, customValue: string): string
   return null;
 }
 
+function cleanVideoTitle(name: string): string {
+  const stripped = name.replace(/\.[^/.]+$/, '').trim();
+  return (stripped || name.trim()).slice(0, 100);
+}
+
 export function CreateLinkPanel({
   selectedDriveVideo,
+  selectedPlaylistVideos,
   settings,
   onClearSelected,
+  onClearPlaylistSelected,
   onLinkCreated,
   onPreviewToken,
   onOpenShareModal,
   onBackToDrive,
 }: CreateLinkPanelProps) {
+  const [mode, setMode] = useState<CreateMode>(
+    selectedPlaylistVideos.length > 0 ? 'playlist' : 'single'
+  );
+
+  // Single video state
   const [driveUrl, setDriveUrl] = useState('');
   const [title, setTitle] = useState('');
+
+  // Playlist state
+  const [bulkInput, setBulkInput] = useState('');
+  const [playlistTitle, setPlaylistTitle] = useState('');
+  const [playlistItems, setPlaylistItems] = useState<PlaylistVideoItem[]>([]);
+  const [bulkFeedback, setBulkFeedback] = useState<{
+    type: 'ok' | 'warn';
+    text: string;
+  } | null>(null);
+
+  // Shared lock options
   const [pin, setPin] = useState(() => generateSecurePin(6));
   const [publicLabel, setPublicLabel] = useState('');
   const [note, setNote] = useState('');
@@ -88,40 +122,153 @@ export function CreateLinkPanel({
 
   useEffect(() => {
     if (selectedDriveVideo) {
+      setMode('single');
       setDriveUrl(
         selectedDriveVideo.webViewLink ||
           `https://drive.google.com/file/d/${selectedDriveVideo.id}/view?usp=sharing`
       );
-      const strippedTitle = selectedDriveVideo.name.replace(/\.[^/.]+$/, '').trim();
-      setTitle(strippedTitle || selectedDriveVideo.name);
+      setTitle(cleanVideoTitle(selectedDriveVideo.name));
       setCreatedLink(null);
       setFormError(null);
       setCopyFailedMsg(null);
     }
   }, [selectedDriveVideo]);
 
+  useEffect(() => {
+    if (selectedPlaylistVideos.length > 0) {
+      setMode('playlist');
+      setPlaylistItems((prev) => {
+        const seen = new Set(prev.map((item) => item.fileId));
+        const next = [...prev];
+        for (const video of selectedPlaylistVideos) {
+          if (seen.has(video.id) || next.length >= MAX_PLAYLIST_ITEMS) continue;
+          seen.add(video.id);
+          next.push({
+            fileId: video.id,
+            title: cleanVideoTitle(video.name) || `Video ${next.length + 1}`,
+          });
+        }
+        return next;
+      });
+      setCreatedLink(null);
+      setFormError(null);
+      setCopyFailedMsg(null);
+      onClearPlaylistSelected();
+    }
+  }, [selectedPlaylistVideos, onClearPlaylistSelected]);
+
   const parsedDrive = useMemo(() => parseDriveUrl(driveUrl), [driveUrl]);
 
   const driveSharingWarning = useMemo(() => {
-    if (!selectedDriveVideo) return false;
+    if (mode !== 'single' || !selectedDriveVideo) return false;
     if (!parsedDrive.ok || parsedDrive.fileId !== selectedDriveVideo.id) return false;
     return !isSharedAnyoneWithLink(selectedDriveVideo);
-  }, [selectedDriveVideo, parsedDrive]);
+  }, [mode, selectedDriveVideo, parsedDrive]);
+
+  const handleAddBulkLinks = () => {
+    setFormError(null);
+    setBulkFeedback(null);
+
+    const lines = bulkInput
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+
+    if (lines.length === 0) {
+      setBulkFeedback({
+        type: 'warn',
+        text: 'Paste one or more Google Drive video links first (one per line).',
+      });
+      return;
+    }
+
+    const existingIds = new Set(playlistItems.map((item) => item.fileId));
+    const added: PlaylistVideoItem[] = [];
+    let skippedInvalid = 0;
+    let skippedDuplicate = 0;
+    let skippedLimit = 0;
+
+    for (const line of lines) {
+      let candidateTitle = '';
+      let candidateUrl = line;
+
+      const pipeIndex = line.indexOf('|');
+      if (pipeIndex > 0) {
+        const left = line.slice(0, pipeIndex).trim();
+        const right = line.slice(pipeIndex + 1).trim();
+        const parsedRight = parseDriveUrl(right);
+        if (parsedRight.ok && parsedRight.fileId) {
+          candidateTitle = left.slice(0, 100);
+          candidateUrl = right;
+        }
+      }
+
+      const parsed = parseDriveUrl(candidateUrl);
+      if (!parsed.ok || !parsed.fileId) {
+        skippedInvalid++;
+        continue;
+      }
+
+      if (existingIds.has(parsed.fileId)) {
+        skippedDuplicate++;
+        continue;
+      }
+
+      if (playlistItems.length + added.length >= MAX_PLAYLIST_ITEMS) {
+        skippedLimit++;
+        continue;
+      }
+
+      existingIds.add(parsed.fileId);
+      added.push({
+        fileId: parsed.fileId,
+        title: candidateTitle || `Video ${playlistItems.length + added.length + 1}`,
+      });
+    }
+
+    if (added.length > 0) {
+      setPlaylistItems((prev) => [...prev, ...added]);
+      setBulkInput('');
+    }
+
+    const parts: string[] = [];
+    if (added.length > 0) parts.push(`Added ${added.length} video${added.length === 1 ? '' : 's'}`);
+    if (skippedDuplicate > 0) parts.push(`${skippedDuplicate} duplicate skipped`);
+    if (skippedInvalid > 0) parts.push(`${skippedInvalid} invalid line${skippedInvalid === 1 ? '' : 's'} skipped`);
+    if (skippedLimit > 0) parts.push(`${skippedLimit} over ${MAX_PLAYLIST_ITEMS}-video limit`);
+
+    setBulkFeedback({
+      type: added.length > 0 && skippedInvalid === 0 && skippedLimit === 0 ? 'ok' : 'warn',
+      text: parts.join(' · ') || 'No valid Google Drive links found.',
+    });
+  };
+
+  const handleMovePlaylistItem = (index: number, direction: -1 | 1) => {
+    setPlaylistItems((prev) => {
+      const target = index + direction;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      next.splice(target, 0, moved);
+      return next;
+    });
+  };
+
+  const handleUpdateItemTitle = (index: number, nextTitle: string) => {
+    setPlaylistItems((prev) =>
+      prev.map((item, idx) =>
+        idx === index ? { ...item, title: nextTitle.slice(0, 100) } : item
+      )
+    );
+  };
+
+  const handleRemovePlaylistItem = (index: number) => {
+    setPlaylistItems((prev) => prev.filter((_, idx) => idx !== index));
+  };
 
   const handleGenerate = async (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
-
-    if (!parsedDrive.ok || !parsedDrive.fileId) {
-      setFormError(parsedDrive.error || 'Please paste a valid Google Drive video link.');
-      return;
-    }
-
-    const cleanTitle = title.trim();
-    if (!cleanTitle) {
-      setFormError('Enter a video title for your viewer link.');
-      return;
-    }
 
     const cleanPin = pin.trim();
     if (cleanPin.length < 4 || cleanPin.length > 24) {
@@ -141,6 +288,75 @@ export function CreateLinkPanel({
       }
     }
 
+    if (mode === 'single') {
+      if (!parsedDrive.ok || !parsedDrive.fileId) {
+        setFormError(parsedDrive.error || 'Please paste a valid Google Drive video link.');
+        return;
+      }
+
+      const cleanTitle = title.trim();
+      if (!cleanTitle) {
+        setFormError('Enter a video title for your viewer link.');
+        return;
+      }
+
+      setIsGenerating(true);
+      try {
+        const createdAt = new Date().toISOString();
+        const expiresAt = computeExpiryIso(expiryPreset, customExpiry);
+
+        const token = await encryptVideoPayload(
+          {
+            fileId: parsedDrive.fileId,
+            title: cleanTitle.slice(0, 140),
+            note: note.trim().slice(0, 400) || undefined,
+            watermark: watermark.trim().slice(0, 80) || undefined,
+            publicLabel: publicLabel.trim().slice(0, 80) || undefined,
+            expiresAt,
+            createdAt,
+          },
+          cleanPin
+        );
+
+        const newLink: SharedVideoLink = {
+          id: generateId('lnk'),
+          fileId: parsedDrive.fileId,
+          title: cleanTitle.slice(0, 140),
+          note: note.trim().slice(0, 400),
+          watermark: watermark.trim().slice(0, 80),
+          publicLabel: publicLabel.trim().slice(0, 80),
+          token,
+          pin: settings.rememberPins ? cleanPin : undefined,
+          pinLength: cleanPin.length,
+          createdAt,
+          expiresAt,
+          sourceUrl: parsedDrive.canonicalUrl || driveUrl.trim(),
+        };
+
+        onLinkCreated(newLink);
+        setCreatedLink(newLink);
+      } catch (err) {
+        setFormError(
+          err instanceof Error ? err.message : 'Failed to encrypt viewer link. Try again.'
+        );
+      } finally {
+        setIsGenerating(false);
+      }
+      return;
+    }
+
+    // Playlist mode
+    if (playlistItems.length < 2) {
+      setFormError('Add at least 2 Google Drive videos to create a sequential playlist link.');
+      return;
+    }
+
+    const cleanPlaylistTitle = playlistTitle.trim() || 'Video Playlist';
+    const normalizedItems: PlaylistVideoItem[] = playlistItems.map((item, idx) => ({
+      fileId: item.fileId,
+      title: (item.title.trim() || `Video ${idx + 1}`).slice(0, 100),
+    }));
+
     setIsGenerating(true);
     try {
       const createdAt = new Date().toISOString();
@@ -148,8 +364,9 @@ export function CreateLinkPanel({
 
       const token = await encryptVideoPayload(
         {
-          fileId: parsedDrive.fileId,
-          title: cleanTitle.slice(0, 140),
+          fileId: normalizedItems[0].fileId,
+          title: cleanPlaylistTitle.slice(0, 140),
+          playlist: normalizedItems,
           note: note.trim().slice(0, 400) || undefined,
           watermark: watermark.trim().slice(0, 80) || undefined,
           publicLabel: publicLabel.trim().slice(0, 80) || undefined,
@@ -160,9 +377,9 @@ export function CreateLinkPanel({
       );
 
       const newLink: SharedVideoLink = {
-        id: generateId('lnk'),
-        fileId: parsedDrive.fileId,
-        title: cleanTitle.slice(0, 140),
+        id: generateId('pl'),
+        fileId: normalizedItems[0].fileId,
+        title: cleanPlaylistTitle.slice(0, 140),
         note: note.trim().slice(0, 400),
         watermark: watermark.trim().slice(0, 80),
         publicLabel: publicLabel.trim().slice(0, 80),
@@ -171,14 +388,16 @@ export function CreateLinkPanel({
         pinLength: cleanPin.length,
         createdAt,
         expiresAt,
-        sourceUrl: parsedDrive.canonicalUrl || driveUrl.trim(),
+        sourceUrl: buildSafeDriveViewUrl(normalizedItems[0].fileId) || '',
+        playlistCount: normalizedItems.length,
+        playlist: normalizedItems,
       };
 
       onLinkCreated(newLink);
       setCreatedLink(newLink);
     } catch (err) {
       setFormError(
-        err instanceof Error ? err.message : 'Failed to encrypt viewer link. Try again.'
+        err instanceof Error ? err.message : 'Failed to encrypt playlist link. Try again.'
       );
     } finally {
       setIsGenerating(false);
@@ -197,7 +416,9 @@ export function CreateLinkPanel({
       if (key === 'url' && urlInputRef.current) {
         urlInputRef.current.select();
       }
-      setCopyFailedMsg('Automatic copy was blocked by your browser. Tap the link box and press Copy (or Ctrl+C).');
+      setCopyFailedMsg(
+        'Automatic copy was blocked by your browser. Tap the link box and press Copy (or Ctrl+C).'
+      );
     }
   };
 
@@ -205,6 +426,10 @@ export function CreateLinkPanel({
     setCreatedLink(null);
     setDriveUrl('');
     setTitle('');
+    setBulkInput('');
+    setPlaylistTitle('');
+    setPlaylistItems([]);
+    setBulkFeedback(null);
     setNote('');
     setWatermark('');
     setPublicLabel('');
@@ -226,7 +451,7 @@ export function CreateLinkPanel({
             Create PIN-protected link
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            The Drive file ID stays encrypted inside the link until the viewer enters your PIN.
+            Share a single video or an ordered playlist behind one PIN code.
           </p>
         </div>
 
@@ -249,7 +474,9 @@ export function CreateLinkPanel({
             </div>
             <div>
               <h2 className="font-display text-lg font-semibold text-slate-900">
-                Viewer link is ready
+                {createdLink.playlistCount
+                  ? `Playlist link ready (${createdLink.playlistCount} videos in order)`
+                  : 'Viewer link is ready'}
               </h2>
               <p className="mt-0.5 text-sm text-slate-600">
                 Send this link and the PIN code to your viewer. It works anytime even when this page is closed.
@@ -374,7 +601,7 @@ export function CreateLinkPanel({
             <button
               type="button"
               onClick={handleCreateAnother}
-              className="ml-auto text-xs font-medium text-navy-700 hover:text-navy-700 cursor-pointer"
+              className="ml-auto text-xs font-medium text-navy-700 hover:text-navy-900 cursor-pointer"
             >
               Create another link
             </button>
@@ -386,120 +613,341 @@ export function CreateLinkPanel({
           noValidate
           className="rounded-xl border border-navy-200/80 bg-white p-6 space-y-5"
         >
-          {/* Google Drive Link */}
-          <div>
-            <label
-              htmlFor="drive-url-input"
-              className="block text-xs font-medium text-slate-700 mb-1.5"
+          {/* Mode Toggle: Single Video vs Video List (Playlist) */}
+          <div className="inline-flex items-center gap-1 rounded-lg bg-navy-100 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('single');
+                setFormError(null);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                mode === 'single'
+                  ? 'bg-white text-navy-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              Google Drive video link or File ID
-            </label>
-            <input
-              id="drive-url-input"
-              type="text"
-              value={driveUrl}
-              onChange={(e) => setDriveUrl(e.target.value)}
-              placeholder="https://drive.google.com/file/d/.../view?usp=sharing"
-              className="h-10 w-full rounded-lg border border-navy-200/80 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-500/20"
-            />
+              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+              Single Video
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('playlist');
+                setFormError(null);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                mode === 'playlist'
+                  ? 'bg-white text-navy-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ListVideo className="h-3.5 w-3.5" aria-hidden="true" />
+              Video List ({playlistItems.length})
+            </button>
+          </div>
 
-            {driveUrl.trim().length > 0 && (
-              <div className="mt-2 flex items-center justify-between gap-3 text-xs">
-                {parsedDrive.ok ? (
-                  <span className="inline-flex items-center gap-1.5 text-emerald-700">
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    Valid video ID detected:{' '}
-                    <code className="font-mono text-[11px]">{parsedDrive.fileId}</code>
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 text-red-700">
-                    <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    {parsedDrive.error}
-                  </span>
+          {mode === 'single' ? (
+            <>
+              {/* Google Drive Link */}
+              <div>
+                <label
+                  htmlFor="drive-url-input"
+                  className="block text-xs font-medium text-slate-700 mb-1.5"
+                >
+                  Google Drive video link or File ID
+                </label>
+                <input
+                  id="drive-url-input"
+                  type="text"
+                  value={driveUrl}
+                  onChange={(e) => setDriveUrl(e.target.value)}
+                  placeholder="https://drive.google.com/file/d/.../view?usp=sharing"
+                  className="h-10 w-full rounded-lg border border-navy-200/80 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-500/20"
+                />
+
+                {driveUrl.trim().length > 0 && (
+                  <div className="mt-2 flex items-center justify-between gap-3 text-xs">
+                    {parsedDrive.ok ? (
+                      <span className="inline-flex items-center gap-1.5 text-emerald-700">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        Valid video ID detected:{' '}
+                        <code className="font-mono text-[11px]">{parsedDrive.fileId}</code>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 text-red-700">
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        {parsedDrive.error}
+                      </span>
+                    )}
+
+                    {safeDriveViewUrl && (
+                      <a
+                        href={safeDriveViewUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0"
+                      >
+                        Open in Drive
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                    )}
+                  </div>
                 )}
 
-                {safeDriveViewUrl && (
-                  <a
-                    href={safeDriveViewUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0"
-                  >
-                    Open in Drive
-                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                  </a>
+                {driveSharingWarning && safeDriveViewUrl && (
+                  <div className="mt-3 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                    <div>
+                      <span className="font-medium">Heads up: this Drive file is currently Restricted.</span>{' '}
+                      Set its Google Drive sharing access to <span className="font-medium">Anyone with the link → Viewer</span> so viewers can play it without needing your approval or keeping your admin page open.{' '}
+                      <a
+                        href={safeDriveViewUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-medium underline underline-offset-2 hover:text-amber-950"
+                      >
+                        Change sharing in Drive
+                      </a>
+                    </div>
+                  </div>
                 )}
               </div>
-            )}
 
-            {driveSharingWarning && safeDriveViewUrl && (
-              <div className="mt-3 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+              {/* Title & PIN */}
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
                 <div>
-                  <span className="font-medium">Heads up: this Drive file is currently Restricted.</span>{' '}
-                  Set its Google Drive sharing access to <span className="font-medium">Anyone with the link → Viewer</span> so viewers can play it without needing your approval or keeping your admin page open.{' '}
-                  <a
-                    href={safeDriveViewUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-medium underline underline-offset-2 hover:text-amber-950"
+                  <label
+                    htmlFor="video-title-input"
+                    className="block text-xs font-medium text-slate-700 mb-1.5"
                   >
-                    Change sharing in Drive
-                  </a>
+                    Video title (shown after unlock)
+                  </label>
+                  <input
+                    id="video-title-input"
+                    type="text"
+                    maxLength={140}
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="e.g. Client Draft — Final Cut"
+                    className="h-10 w-full rounded-lg border border-navy-200/80 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-500/20"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="admin-pin-input"
+                    className="block text-xs font-medium text-slate-700 mb-1.5"
+                  >
+                    Viewer PIN code (4–24 characters)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="admin-pin-input"
+                      type="text"
+                      maxLength={24}
+                      value={pin}
+                      onChange={(e) => setPin(e.target.value)}
+                      placeholder="Enter custom PIN"
+                      className="h-10 flex-1 rounded-lg border border-navy-200/80 bg-white px-3 font-mono text-sm tracking-[0.14em] text-slate-900 tabular-nums focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-500/20"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setPin(generateSecurePin(6))}
+                      title="Generate random 6-digit PIN"
+                      className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-navy-200/80 bg-navy-50/70 px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
+                      Generate
+                    </button>
+                  </div>
                 </div>
               </div>
-            )}
-          </div>
-
-          {/* Title & PIN */}
-          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-            <div>
-              <label
-                htmlFor="video-title-input"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                Video title (shown after unlock)
-              </label>
-              <input
-                id="video-title-input"
-                type="text"
-                maxLength={140}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Client Draft — Final Cut"
-                className="h-10 w-full rounded-lg border border-navy-200/80 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-500/20"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="admin-pin-input"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                Viewer PIN code (4–24 characters)
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  id="admin-pin-input"
-                  type="text"
-                  maxLength={24}
-                  value={pin}
-                  onChange={(e) => setPin(e.target.value)}
-                  placeholder="Enter custom PIN"
-                  className="h-10 flex-1 rounded-lg border border-navy-200/80 bg-white px-3 font-mono text-sm tracking-[0.14em] text-slate-900 tabular-nums focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-500/20"
-                />
-                <button
-                  type="button"
-                  onClick={() => setPin(generateSecurePin(6))}
-                  title="Generate random 6-digit PIN"
-                  className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-navy-200/80 bg-navy-50/70 px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+            </>
+          ) : (
+            <div className="space-y-5">
+              {/* Bulk list input */}
+              <div>
+                <label
+                  htmlFor="playlist-bulk-input"
+                  className="block text-xs font-medium text-slate-700 mb-1.5"
                 >
-                  <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
-                  Generate
-                </button>
+                  Paste Google Drive links (one per line, up to {MAX_PLAYLIST_ITEMS} videos)
+                </label>
+                <textarea
+                  id="playlist-bulk-input"
+                  rows={4}
+                  value={bulkInput}
+                  onChange={(e) => setBulkInput(e.target.value)}
+                  placeholder={`Part 1 Intro | https://drive.google.com/file/d/.../view\nPart 2 Lesson | https://drive.google.com/file/d/.../view\nhttps://drive.google.com/file/d/.../view`}
+                  className="w-full rounded-lg border border-navy-200/80 bg-white px-3 py-2.5 font-mono text-xs leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-500/20"
+                />
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] text-slate-500">
+                    Tip: You can add optional titles using <code className="font-mono">Title | link</code>. Make sure each video in Drive is set to <strong>Anyone with the link</strong>.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleAddBulkLinks}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-navy-700 px-3.5 text-xs font-medium text-white hover:bg-navy-800 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    Add to List
+                  </button>
+                </div>
+
+                {bulkFeedback && (
+                  <div
+                    role="status"
+                    className={`mt-2.5 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
+                      bulkFeedback.type === 'ok'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : 'border-amber-200 bg-amber-50 text-amber-900'
+                    }`}
+                  >
+                    {bulkFeedback.type === 'ok' ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+                    ) : (
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+                    )}
+                    <span>{bulkFeedback.text}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Ordered Playlist Queue */}
+              <div className="rounded-lg border border-navy-200/80 bg-navy-50/40 overflow-hidden">
+                <div className="flex items-center justify-between border-b border-navy-200/70 bg-navy-50 px-4 py-2.5">
+                  <span className="text-xs font-semibold text-navy-900">
+                    Playback order ({playlistItems.length}/{MAX_PLAYLIST_ITEMS})
+                  </span>
+                  {playlistItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPlaylistItems([])}
+                      className="text-xs font-medium text-slate-500 hover:text-red-700 cursor-pointer"
+                    >
+                      Clear list
+                    </button>
+                  )}
+                </div>
+
+                {playlistItems.length === 0 ? (
+                  <div className="px-4 py-8 text-center text-xs text-slate-500">
+                    No videos in the list yet. Paste links above or pick videos from <strong>Browse Drive</strong> using the <strong>+ List</strong> button.
+                  </div>
+                ) : (
+                  <ol className="divide-y divide-navy-100">
+                    {playlistItems.map((item, idx) => (
+                      <li
+                        key={item.fileId}
+                        className="flex items-center gap-2.5 bg-white px-3 py-2.5"
+                      >
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-navy-100 font-mono text-[11px] font-semibold text-navy-800 tabular-nums">
+                          {String(idx + 1).padStart(2, '0')}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <input
+                            type="text"
+                            maxLength={100}
+                            value={item.title}
+                            onChange={(e) => handleUpdateItemTitle(idx, e.target.value)}
+                            aria-label={`Title for video ${idx + 1}`}
+                            placeholder={`Video ${idx + 1}`}
+                            className="h-8 w-full rounded-md border border-transparent bg-transparent px-2 text-sm font-medium text-slate-900 hover:border-navy-200 focus:border-navy-600 focus:bg-white focus:outline-none"
+                          />
+                          <p className="truncate px-2 font-mono text-[10px] text-slate-400">
+                            {item.fileId}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleMovePlaylistItem(idx, -1)}
+                            disabled={idx === 0}
+                            title="Move up"
+                            aria-label={`Move video ${idx + 1} up`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-navy-200/80 bg-white text-slate-600 hover:bg-navy-50 disabled:opacity-35 cursor-pointer"
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMovePlaylistItem(idx, 1)}
+                            disabled={idx === playlistItems.length - 1}
+                            title="Move down"
+                            aria-label={`Move video ${idx + 1} down`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-navy-200/80 bg-white text-slate-600 hover:bg-navy-50 disabled:opacity-35 cursor-pointer"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePlaylistItem(idx)}
+                            title="Remove from list"
+                            aria-label={`Remove video ${idx + 1}`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-navy-200/80 bg-white text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+
+              {/* Playlist Title & PIN */}
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="playlist-title-input"
+                    className="block text-xs font-medium text-slate-700 mb-1.5"
+                  >
+                    Playlist title (shown after unlock)
+                  </label>
+                  <input
+                    id="playlist-title-input"
+                    type="text"
+                    maxLength={140}
+                    value={playlistTitle}
+                    onChange={(e) => setPlaylistTitle(e.target.value)}
+                    placeholder="e.g. Training Series — Parts 1 to 4"
+                    className="h-10 w-full rounded-lg border border-navy-200/80 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-500/20"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="admin-pin-input"
+                    className="block text-xs font-medium text-slate-700 mb-1.5"
+                  >
+                    Viewer PIN code (4–24 characters)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="admin-pin-input"
+                      type="text"
+                      maxLength={24}
+                      value={pin}
+                      onChange={(e) => setPin(e.target.value)}
+                      placeholder="Enter custom PIN"
+                      className="h-10 flex-1 rounded-lg border border-navy-200/80 bg-white px-3 font-mono text-sm tracking-[0.14em] text-slate-900 tabular-nums focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-500/20"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setPin(generateSecurePin(6))}
+                      title="Generate random 6-digit PIN"
+                      className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-navy-200/80 bg-navy-50/70 px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
+                      Generate
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
           {/* Expiration */}
           <div>
@@ -627,8 +1075,14 @@ export function CreateLinkPanel({
                 </>
               ) : (
                 <>
-                  <Lock className="h-4 w-4" aria-hidden="true" />
-                  Generate PIN Link
+                  {mode === 'playlist' ? (
+                    <ListVideo className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Lock className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  {mode === 'playlist'
+                    ? `Generate Playlist Link (${playlistItems.length})`
+                    : 'Generate PIN Link'}
                 </>
               )}
             </button>

@@ -13,6 +13,7 @@ import {
   AlertCircle,
   Plus,
   Link2,
+  ListVideo,
 } from 'lucide-react';
 import { SharedVideoLink } from '../types';
 import {
@@ -237,9 +238,16 @@ export function LibraryPanel({
                           {link.title}
                         </p>
                         <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
-                          <span className="font-mono text-[11px] truncate max-w-[140px]">
-                            {link.fileId}
-                          </span>
+                          {link.playlistCount && link.playlistCount >= 2 ? (
+                            <span className="inline-flex items-center gap-1 font-medium text-navy-700 whitespace-nowrap">
+                              <ListVideo className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              Playlist · {link.playlistCount} videos
+                            </span>
+                          ) : (
+                            <span className="font-mono text-[11px] truncate max-w-[140px]">
+                              {link.fileId}
+                            </span>
+                          )}
                           {link.watermark && (
                             <>
                               <span aria-hidden="true">·</span>

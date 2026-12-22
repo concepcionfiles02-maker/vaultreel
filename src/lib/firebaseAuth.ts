@@ -20,17 +20,31 @@ export function isAuthorizedAdmin(user: User | null): boolean {
   return user.email.toLowerCase() === AUTHORIZED_ADMIN_EMAIL.toLowerCase();
 }
 
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-const auth = getAuth(app);
+let authInstance: ReturnType<typeof getAuth> | null = null;
+let providerInstance: GoogleAuthProvider | null = null;
 
-const provider = new GoogleAuthProvider();
-for (const scope of DRIVE_SCOPES) {
-  provider.addScope(scope);
+function getFirebaseAuth() {
+  if (!authInstance) {
+    const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+    authInstance = getAuth(app);
+  }
+  return authInstance;
 }
-// Prompt account selection so signing back in always verifies against Google
-provider.setCustomParameters({
-  prompt: 'select_account',
-});
+
+function getGoogleProvider() {
+  if (!providerInstance) {
+    const provider = new GoogleAuthProvider();
+    for (const scope of DRIVE_SCOPES) {
+      provider.addScope(scope);
+    }
+    // Prompt account selection so signing back in always verifies against Google
+    provider.setCustomParameters({
+      prompt: 'select_account',
+    });
+    providerInstance = provider;
+  }
+  return providerInstance;
+}
 
 // Flag to indicate an active popup sign-in flow
 let isSigningIn = false;
@@ -41,6 +55,14 @@ export function initAuth(
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) {
+  let auth: ReturnType<typeof getAuth>;
+  try {
+    auth = getFirebaseAuth();
+  } catch {
+    if (onAuthFailure) onAuthFailure();
+    return () => {};
+  }
+
   return onAuthStateChanged(auth, async (user: User | null) => {
     if (user) {
       if (!isAuthorizedAdmin(user)) {
@@ -63,6 +85,8 @@ export function initAuth(
 }
 
 export async function googleSignIn(): Promise<{ user: User; accessToken: string }> {
+  const auth = getFirebaseAuth();
+  const provider = getGoogleProvider();
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, provider);
@@ -96,5 +120,9 @@ export function clearAccessToken(): void {
 
 export async function logout(): Promise<void> {
   cachedAccessToken = null;
-  await auth.signOut();
+  try {
+    await getFirebaseAuth().signOut();
+  } catch {
+    // Ignore sign-out errors if storage is blocked
+  }
 }

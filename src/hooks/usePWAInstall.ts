@@ -12,17 +12,20 @@ export function usePWAInstall() {
   const [isIOS, setIsIOS] = useState(false);
 
   useEffect(() => {
-    const isStandalone =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone ===
-        true;
-    setIsInstalled(isStandalone);
+    try {
+      const isStandalone =
+        window.matchMedia?.('(display-mode: standalone)')?.matches ||
+        (window.navigator as unknown as { standalone?: boolean }).standalone ===
+          true;
+      setIsInstalled(Boolean(isStandalone));
 
-    const userAgent = window.navigator.userAgent.toLowerCase();
-    const isIOSDevice =
-      /iphone|ipad|ipod/.test(userAgent) &&
-      !('MSStream' in window);
-    setIsIOS(isIOSDevice);
+      const userAgent = (window.navigator?.userAgent || '').toLowerCase();
+      const isIOSDevice =
+        /iphone|ipad|ipod/.test(userAgent) && !('MSStream' in window);
+      setIsIOS(isIOSDevice);
+    } catch {
+      // Ignore restricted browser environment checks
+    }
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();

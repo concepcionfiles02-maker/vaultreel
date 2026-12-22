@@ -20,10 +20,42 @@ function sanitizeLink(raw: unknown): SharedVideoLink | null {
     !DRIVE_FILE_ID_REGEX.test(item.fileId) ||
     typeof item.title !== 'string' ||
     typeof item.token !== 'string' ||
-    (!item.token.startsWith('v1.') && !item.token.startsWith('v2.'))
+    (!item.token.startsWith('v1.') &&
+      !item.token.startsWith('v2.') &&
+      !item.token.startsWith('v3.'))
   ) {
     return null;
   }
+
+  let playlist: { fileId: string; title: string }[] | undefined;
+  if (Array.isArray(item.playlist)) {
+    const cleaned = item.playlist
+      .map((entry, idx) => {
+        if (!entry || typeof entry !== 'object') return null;
+        const rec = entry as Record<string, unknown>;
+        if (typeof rec.fileId !== 'string' || !DRIVE_FILE_ID_REGEX.test(rec.fileId)) {
+          return null;
+        }
+        return {
+          fileId: rec.fileId,
+          title:
+            typeof rec.title === 'string' && rec.title.trim().length > 0
+              ? rec.title.trim().slice(0, 100)
+              : `Video ${idx + 1}`,
+        };
+      })
+      .filter((x): x is { fileId: string; title: string } => x !== null)
+      .slice(0, 25);
+    if (cleaned.length >= 2) {
+      playlist = cleaned;
+    }
+  }
+
+  const playlistCount =
+    playlist?.length ??
+    (typeof item.playlistCount === 'number' && item.playlistCount >= 2
+      ? Math.min(item.playlistCount, 25)
+      : undefined);
 
   return {
     id: item.id.slice(0, 64),
@@ -32,7 +64,7 @@ function sanitizeLink(raw: unknown): SharedVideoLink | null {
     note: typeof item.note === 'string' ? item.note.slice(0, 400) : '',
     watermark: typeof item.watermark === 'string' ? item.watermark.slice(0, 80) : '',
     publicLabel: typeof item.publicLabel === 'string' ? item.publicLabel.slice(0, 80) : '',
-    token: item.token.slice(0, 4096),
+    token: item.token.slice(0, 8192),
     pin: typeof item.pin === 'string' ? item.pin.slice(0, 24) : undefined,
     pinLength:
       typeof item.pinLength === 'number' && item.pinLength >= 4 && item.pinLength <= 24
@@ -47,6 +79,8 @@ function sanitizeLink(raw: unknown): SharedVideoLink | null {
         ? item.expiresAt
         : null,
     sourceUrl: `https://drive.google.com/file/d/${item.fileId}/view?usp=sharing`,
+    playlistCount,
+    playlist,
   };
 }
 

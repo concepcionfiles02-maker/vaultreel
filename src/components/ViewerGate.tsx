@@ -10,6 +10,10 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  ChevronLeft,
+  ChevronRight,
+  ListVideo,
+  Play,
 } from 'lucide-react';
 import { decryptVideoPayload, inspectTokenEnvelope } from '../lib/crypto';
 import { buildSafeDriveEmbedUrl } from '../lib/drive';
@@ -87,12 +91,14 @@ export function ViewerGate({
   const [attempts, setAttempts] = useState(0);
   const [lockedUntil, setLockedUntil] = useState(0);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [activePlaylistIndex, setActivePlaylistIndex] = useState(0);
 
   useEffect(() => {
     const stored = readCooldownState(token);
     setAttempts(stored.attempts);
     setLockedUntil(stored.lockedUntil);
     setUnlocked(null);
+    setActivePlaylistIndex(0);
     setErrorMsg(null);
     setExpiredAt(null);
     setPin('');
@@ -222,7 +228,14 @@ export function ViewerGate({
   const remainingCooldownSec = Math.max(0, Math.ceil((lockedUntil - nowTick) / 1000));
   const isCoolingDown = remainingCooldownSec > 0;
 
-  const embedUrl = unlocked ? buildSafeDriveEmbedUrl(unlocked.fileId) : null;
+  const playlist =
+    unlocked?.playlist && unlocked.playlist.length >= 2 ? unlocked.playlist : null;
+  const safePlaylistIndex = playlist
+    ? Math.min(Math.max(activePlaylistIndex, 0), playlist.length - 1)
+    : 0;
+  const activeVideo = playlist ? playlist[safePlaylistIndex] : null;
+  const activeFileId = activeVideo?.fileId ?? unlocked?.fileId ?? null;
+  const embedUrl = activeFileId ? buildSafeDriveEmbedUrl(activeFileId) : null;
 
   const handleUnlock = async (e: FormEvent) => {
     e.preventDefault();
@@ -471,14 +484,20 @@ export function ViewerGate({
           </div>
         ) : (
           <div className="w-full max-w-5xl animate-vault-in">
-            {/* Title & only button: Fullscreen */}
+            {/* Title & controls (Fullscreen only for single video; Prev/Next/Fullscreen for playlists) */}
             <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
               <div className="min-w-0">
                 <h1 className="font-display text-2xl font-semibold tracking-tight text-slate-900 truncate">
-                  {unlocked.title}
+                  {activeVideo ? activeVideo.title : unlocked.title}
                 </h1>
                 <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                  <span>Private viewing</span>
+                  {playlist ? (
+                    <span className="font-medium text-navy-700 tabular-nums">
+                      {safePlaylistIndex + 1} of {playlist.length} · {unlocked.title}
+                    </span>
+                  ) : (
+                    <span>Private viewing</span>
+                  )}
                   {unlocked.expiresAt && (
                     <>
                       <span aria-hidden="true">·</span>
@@ -490,23 +509,54 @@ export function ViewerGate({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => void handleToggleFullscreen()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-navy-700 px-4 text-xs font-medium text-white transition-colors hover:bg-navy-800 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
-              >
-                {isFullscreen ? (
+              <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                {playlist && (
                   <>
-                    <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    Exit Fullscreen
-                  </>
-                ) : (
-                  <>
-                    <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    Fullscreen
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActivePlaylistIndex((prev) => Math.max(0, prev - 1))
+                      }
+                      disabled={safePlaylistIndex === 0}
+                      className="inline-flex h-9 items-center gap-1 rounded-lg border border-navy-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-navy-50 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                      Prev
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActivePlaylistIndex((prev) =>
+                          Math.min(playlist.length - 1, prev + 1)
+                        )
+                      }
+                      disabled={safePlaylistIndex >= playlist.length - 1}
+                      className="inline-flex h-9 items-center gap-1 rounded-lg bg-navy-800 px-3.5 text-xs font-medium text-white transition-colors hover:bg-navy-700 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Next
+                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
                   </>
                 )}
-              </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleToggleFullscreen()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-navy-700 px-4 text-xs font-medium text-white transition-colors hover:bg-navy-800 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isFullscreen ? (
+                    <>
+                      <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      Exit Fullscreen
+                    </>
+                  ) : (
+                    <>
+                      <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      Fullscreen
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
             {/* Video Player Frame */}
@@ -518,9 +568,10 @@ export function ViewerGate({
             >
               {embedUrl ? (
                 <iframe
+                  key={activeFileId || 'player'}
                   ref={iframeRef}
                   src={embedUrl}
-                  title={unlocked.title}
+                  title={activeVideo ? activeVideo.title : unlocked.title}
                   className={`h-full w-full border-0 transition-opacity duration-150 ${
                     privacyShieldReason ? 'opacity-0 pointer-events-none' : 'opacity-100'
                   }`}
@@ -581,6 +632,65 @@ export function ViewerGate({
                 </div>
               )}
             </div>
+
+            {/* Sequential Playlist Queue */}
+            {playlist && (
+              <section className="mt-5 overflow-hidden rounded-xl border border-navy-200 bg-white">
+                <div className="flex items-center justify-between gap-3 border-b border-navy-100 bg-navy-50/70 px-5 py-3">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-navy-900">
+                    <ListVideo className="h-4 w-4 text-navy-700" aria-hidden="true" />
+                    <span>Playlist order ({playlist.length} videos)</span>
+                  </div>
+                  <span className="text-[11px] text-slate-500">
+                    Tap Next or any video to play in order
+                  </span>
+                </div>
+                <ol className="divide-y divide-navy-100">
+                  {playlist.map((item, idx) => {
+                    const isCurrent = idx === safePlaylistIndex;
+                    return (
+                      <li key={`${item.fileId}-${idx}`}>
+                        <button
+                          type="button"
+                          onClick={() => setActivePlaylistIndex(idx)}
+                          className={`flex w-full items-center gap-3 px-5 py-3 text-left transition-colors cursor-pointer ${
+                            isCurrent
+                              ? 'bg-navy-50 text-navy-900'
+                              : 'bg-white text-slate-700 hover:bg-navy-50/50'
+                          }`}
+                        >
+                          <span
+                            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md font-mono text-[11px] font-semibold tabular-nums ${
+                              isCurrent
+                                ? 'bg-navy-800 text-white'
+                                : 'bg-navy-100 text-navy-700'
+                            }`}
+                          >
+                            {isCurrent ? (
+                              <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                            ) : (
+                              String(idx + 1).padStart(2, '0')
+                            )}
+                          </span>
+                          <span
+                            className={`min-w-0 flex-1 truncate text-sm ${
+                              isCurrent ? 'font-semibold text-navy-900' : 'font-medium'
+                            }`}
+                          >
+                            {item.title}
+                          </span>
+                          {isCurrent && (
+                            <span className="text-[11px] font-medium text-navy-700 whitespace-nowrap shrink-0">
+                              Playing
+                            </span>
+                          )}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </section>
+            )}
 
             {/* Optional note from admin */}
             {unlocked.note && unlocked.note.trim().length > 0 && (
