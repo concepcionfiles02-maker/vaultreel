@@ -10,6 +10,7 @@ import {
   AdminSettings,
   AdminTab,
   DriveVideoFile,
+  PlaylistVideoItem,
   SharedVideoLink,
 } from './types';
 import { getViewerTokenFromLocation } from './lib/shareUrl';
@@ -59,7 +60,7 @@ export default function App() {
   const [settings, setSettings] = useState<AdminSettings>(() => loadSettings());
 
   const [selectedDriveVideo, setSelectedDriveVideo] = useState<DriveVideoFile | null>(null);
-  const [selectedPlaylistVideos, setSelectedPlaylistVideos] = useState<DriveVideoFile[]>([]);
+  const [playlistItems, setPlaylistItems] = useState<PlaylistVideoItem[]>([]);
   const [shareModalLink, setShareModalLink] = useState<SharedVideoLink | null>(null);
   const [previewToken, setPreviewToken] = useState<string | null>(null);
 
@@ -143,7 +144,7 @@ export default function App() {
     setDriveError(null);
     setDriveAuthExpired(false);
     setSelectedDriveVideo(null);
-    setSelectedPlaylistVideos([]);
+    setPlaylistItems([]);
     setShareModalLink(null);
     setPreviewToken(null);
     setNeedsAuth(true);
@@ -171,6 +172,18 @@ export default function App() {
     setSettings(next);
     saveSettings(next);
   };
+
+  const handleTogglePlaylistVideo = useCallback((video: DriveVideoFile) => {
+    setPlaylistItems((prev) => {
+      if (prev.some((item) => item.fileId === video.id)) {
+        return prev.filter((item) => item.fileId !== video.id);
+      }
+      if (prev.length >= 25) return prev;
+      const stripped = video.name.replace(/\.[^/.]+$/, '').trim();
+      const title = (stripped || video.name.trim() || `Video ${prev.length + 1}`).slice(0, 100);
+      return [...prev, { fileId: video.id, title }];
+    });
+  }, []);
 
   const handleImportLinks = (imported: SharedVideoLink[]) => {
     setSavedLinks((prev) => {
@@ -242,7 +255,10 @@ export default function App() {
   const navItems: { id: AdminTab; label: string }[] = [
     { id: 'drive', label: 'Drive Videos' },
     { id: 'library', label: 'Saved Links' },
-    { id: 'create', label: 'Create Link' },
+    {
+      id: 'create',
+      label: playlistItems.length > 0 ? `Create Link (${playlistItems.length})` : 'Create Link',
+    },
     { id: 'guide', label: 'Guide' },
     { id: 'security', label: 'Security' },
   ];
@@ -362,9 +378,11 @@ export default function App() {
               setSelectedDriveVideo(video);
               setActiveTab('create');
             }}
-            onCreatePlaylist={(videos) => {
+            playlistItems={playlistItems}
+            onTogglePlaylistVideo={handleTogglePlaylistVideo}
+            onClearPlaylist={() => setPlaylistItems([])}
+            onOpenPlaylistBuilder={() => {
               setSelectedDriveVideo(null);
-              setSelectedPlaylistVideos(videos);
               setActiveTab('create');
             }}
             onGoToPasteLink={() => {
@@ -390,10 +408,10 @@ export default function App() {
         {activeTab === 'create' && (
           <CreateLinkPanel
             selectedDriveVideo={selectedDriveVideo}
-            selectedPlaylistVideos={selectedPlaylistVideos}
+            playlistItems={playlistItems}
             settings={settings}
+            onChangePlaylistItems={setPlaylistItems}
             onClearSelected={() => setSelectedDriveVideo(null)}
-            onClearPlaylistSelected={() => setSelectedPlaylistVideos([])}
             onLinkCreated={handleLinkCreated}
             onPreviewToken={(token) => setPreviewToken(token)}
             onOpenShareModal={(link) => setShareModalLink(link)}

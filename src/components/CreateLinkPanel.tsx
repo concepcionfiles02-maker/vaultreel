@@ -41,10 +41,10 @@ import {
 
 interface CreateLinkPanelProps {
   selectedDriveVideo: DriveVideoFile | null;
-  selectedPlaylistVideos: DriveVideoFile[];
+  playlistItems: PlaylistVideoItem[];
   settings: AdminSettings;
+  onChangePlaylistItems: (next: PlaylistVideoItem[]) => void;
   onClearSelected: () => void;
-  onClearPlaylistSelected: () => void;
   onLinkCreated: (link: SharedVideoLink) => void;
   onPreviewToken: (token: string) => void;
   onOpenShareModal: (link: SharedVideoLink) => void;
@@ -76,27 +76,26 @@ function cleanVideoTitle(name: string): string {
 
 export function CreateLinkPanel({
   selectedDriveVideo,
-  selectedPlaylistVideos,
+  playlistItems,
   settings,
+  onChangePlaylistItems,
   onClearSelected,
-  onClearPlaylistSelected,
   onLinkCreated,
   onPreviewToken,
   onOpenShareModal,
   onBackToDrive,
 }: CreateLinkPanelProps) {
   const [mode, setMode] = useState<CreateMode>(
-    selectedPlaylistVideos.length > 0 ? 'playlist' : 'single'
+    !selectedDriveVideo && playlistItems.length > 0 ? 'playlist' : 'single'
   );
 
   // Single video state
   const [driveUrl, setDriveUrl] = useState('');
   const [title, setTitle] = useState('');
 
-  // Playlist state
+  // Playlist input state
   const [bulkInput, setBulkInput] = useState('');
   const [playlistTitle, setPlaylistTitle] = useState('');
-  const [playlistItems, setPlaylistItems] = useState<PlaylistVideoItem[]>([]);
   const [bulkFeedback, setBulkFeedback] = useState<{
     type: 'ok' | 'warn';
     text: string;
@@ -134,29 +133,6 @@ export function CreateLinkPanel({
     }
   }, [selectedDriveVideo]);
 
-  useEffect(() => {
-    if (selectedPlaylistVideos.length > 0) {
-      setMode('playlist');
-      setPlaylistItems((prev) => {
-        const seen = new Set(prev.map((item) => item.fileId));
-        const next = [...prev];
-        for (const video of selectedPlaylistVideos) {
-          if (seen.has(video.id) || next.length >= MAX_PLAYLIST_ITEMS) continue;
-          seen.add(video.id);
-          next.push({
-            fileId: video.id,
-            title: cleanVideoTitle(video.name) || `Video ${next.length + 1}`,
-          });
-        }
-        return next;
-      });
-      setCreatedLink(null);
-      setFormError(null);
-      setCopyFailedMsg(null);
-      onClearPlaylistSelected();
-    }
-  }, [selectedPlaylistVideos, onClearPlaylistSelected]);
-
   const parsedDrive = useMemo(() => parseDriveUrl(driveUrl), [driveUrl]);
 
   const driveSharingWarning = useMemo(() => {
@@ -165,25 +141,26 @@ export function CreateLinkPanel({
     return !isSharedAnyoneWithLink(selectedDriveVideo);
   }, [mode, selectedDriveVideo, parsedDrive]);
 
-  const handleAddBulkLinks = () => {
-    setFormError(null);
-    setBulkFeedback(null);
-
-    const lines = bulkInput
+  const parseAndAppendLines = (
+    rawText: string,
+    currentItems: PlaylistVideoItem[]
+  ): {
+    nextItems: PlaylistVideoItem[];
+    addedCount: number;
+    skippedInvalid: number;
+    skippedDuplicate: number;
+    skippedLimit: number;
+    remainingLines: string[];
+  } => {
+    const lines = rawText
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
 
-    if (lines.length === 0) {
-      setBulkFeedback({
-        type: 'warn',
-        text: 'Paste one or more Google Drive video links first (one per line).',
-      });
-      return;
-    }
-
-    const existingIds = new Set(playlistItems.map((item) => item.fileId));
-    const added: PlaylistVideoItem[] = [];
+    const existingIds = new Set(currentItems.map((item) => item.fileId));
+    const nextItems = [...currentItems];
+    const remainingLines: string[] = [];
+    let addedCount = 0;
     let skippedInvalid = 0;
     let skippedDuplicate = 0;
     let skippedLimit = 0;
@@ -206,6 +183,7 @@ export function CreateLinkPanel({
       const parsed = parseDriveUrl(candidateUrl);
       if (!parsed.ok || !parsed.fileId) {
         skippedInvalid++;
+        remainingLines.push(line);
         continue;
       }
 
@@ -214,56 +192,96 @@ export function CreateLinkPanel({
         continue;
       }
 
-      if (playlistItems.length + added.length >= MAX_PLAYLIST_ITEMS) {
+      if (nextItems.length >= MAX_PLAYLIST_ITEMS) {
         skippedLimit++;
         continue;
       }
 
       existingIds.add(parsed.fileId);
-      added.push({
+      nextItems.push({
         fileId: parsed.fileId,
-        title: candidateTitle || `Video ${playlistItems.length + added.length + 1}`,
+        title: candidateTitle || `Video ${nextItems.length + 1}`,
       });
+      addedCount++;
     }
 
-    if (added.length > 0) {
-      setPlaylistItems((prev) => [...prev, ...added]);
-      setBulkInput('');
-    }
+    return {
+      nextItems,
+      addedCount,
+      skippedInvalid,
+      skippedDuplicate,
+      skippedLimit,
+      remainingLines,
+    };
+  };
 
+  const formatBulkSummary = (result: {
+    addedCount: number;
+    skippedInvalid: number;
+    skippedDuplicate: number;
+    skippedLimit: number;
+  }) => {
     const parts: string[] = [];
-    if (added.length > 0) parts.push(`Added ${added.length} video${added.length === 1 ? '' : 's'}`);
-    if (skippedDuplicate > 0) parts.push(`${skippedDuplicate} duplicate skipped`);
-    if (skippedInvalid > 0) parts.push(`${skippedInvalid} invalid line${skippedInvalid === 1 ? '' : 's'} skipped`);
-    if (skippedLimit > 0) parts.push(`${skippedLimit} over ${MAX_PLAYLIST_ITEMS}-video limit`);
-
-    setBulkFeedback({
-      type: added.length > 0 && skippedInvalid === 0 && skippedLimit === 0 ? 'ok' : 'warn',
+    if (result.addedCount > 0) {
+      parts.push(`Added ${result.addedCount} video${result.addedCount === 1 ? '' : 's'}`);
+    }
+    if (result.skippedDuplicate > 0) {
+      parts.push(`${result.skippedDuplicate} duplicate skipped`);
+    }
+    if (result.skippedInvalid > 0) {
+      parts.push(`${result.skippedInvalid} invalid line${result.skippedInvalid === 1 ? '' : 's'} left to fix`);
+    }
+    if (result.skippedLimit > 0) {
+      parts.push(`${result.skippedLimit} over ${MAX_PLAYLIST_ITEMS}-video limit`);
+    }
+    return {
+      type:
+        result.addedCount > 0 && result.skippedInvalid === 0 && result.skippedLimit === 0
+          ? ('ok' as const)
+          : ('warn' as const),
       text: parts.join(' · ') || 'No valid Google Drive links found.',
-    });
+    };
+  };
+
+  const handleAddBulkLinks = () => {
+    setFormError(null);
+    setBulkFeedback(null);
+
+    if (!bulkInput.trim()) {
+      setBulkFeedback({
+        type: 'warn',
+        text: 'Paste one or more Google Drive video links first (one per line).',
+      });
+      return;
+    }
+
+    const result = parseAndAppendLines(bulkInput, playlistItems);
+    if (result.addedCount > 0) {
+      onChangePlaylistItems(result.nextItems);
+    }
+    setBulkInput(result.remainingLines.join('\n'));
+    setBulkFeedback(formatBulkSummary(result));
   };
 
   const handleMovePlaylistItem = (index: number, direction: -1 | 1) => {
-    setPlaylistItems((prev) => {
-      const target = index + direction;
-      if (target < 0 || target >= prev.length) return prev;
-      const next = [...prev];
-      const [moved] = next.splice(index, 1);
-      next.splice(target, 0, moved);
-      return next;
-    });
+    const target = index + direction;
+    if (target < 0 || target >= playlistItems.length) return;
+    const next = [...playlistItems];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    onChangePlaylistItems(next);
   };
 
   const handleUpdateItemTitle = (index: number, nextTitle: string) => {
-    setPlaylistItems((prev) =>
-      prev.map((item, idx) =>
+    onChangePlaylistItems(
+      playlistItems.map((item, idx) =>
         idx === index ? { ...item, title: nextTitle.slice(0, 100) } : item
       )
     );
   };
 
   const handleRemovePlaylistItem = (index: number) => {
-    setPlaylistItems((prev) => prev.filter((_, idx) => idx !== index));
+    onChangePlaylistItems(playlistItems.filter((_, idx) => idx !== index));
   };
 
   const handleGenerate = async (e: FormEvent) => {
@@ -345,14 +363,25 @@ export function CreateLinkPanel({
       return;
     }
 
-    // Playlist mode
-    if (playlistItems.length < 2) {
+    // Playlist mode: auto-parse any links still sitting in the textarea
+    let workingItems = playlistItems;
+    if (bulkInput.trim()) {
+      const flushed = parseAndAppendLines(bulkInput, playlistItems);
+      if (flushed.addedCount > 0 || flushed.skippedDuplicate > 0) {
+        workingItems = flushed.nextItems;
+        onChangePlaylistItems(flushed.nextItems);
+        setBulkInput(flushed.remainingLines.join('\n'));
+        setBulkFeedback(formatBulkSummary(flushed));
+      }
+    }
+
+    if (workingItems.length < 2) {
       setFormError('Add at least 2 Google Drive videos to create a sequential playlist link.');
       return;
     }
 
     const cleanPlaylistTitle = playlistTitle.trim() || 'Video Playlist';
-    const normalizedItems: PlaylistVideoItem[] = playlistItems.map((item, idx) => ({
+    const normalizedItems: PlaylistVideoItem[] = workingItems.map((item, idx) => ({
       fileId: item.fileId,
       title: (item.title.trim() || `Video ${idx + 1}`).slice(0, 100),
     }));
@@ -428,7 +457,7 @@ export function CreateLinkPanel({
     setTitle('');
     setBulkInput('');
     setPlaylistTitle('');
-    setPlaylistItems([]);
+    onChangePlaylistItems([]);
     setBulkFeedback(null);
     setNote('');
     setWatermark('');
@@ -779,12 +808,28 @@ export function CreateLinkPanel({
                   rows={4}
                   value={bulkInput}
                   onChange={(e) => setBulkInput(e.target.value)}
+                  onPaste={(e) => {
+                    const text = e.clipboardData.getData('text');
+                    if (text && text.trim()) {
+                      const combined = bulkInput.trim()
+                        ? `${bulkInput}\n${text}`
+                        : text;
+                      const result = parseAndAppendLines(combined, playlistItems);
+                      if (result.addedCount > 0 || result.skippedDuplicate > 0) {
+                        e.preventDefault();
+                        onChangePlaylistItems(result.nextItems);
+                        setBulkInput(result.remainingLines.join('\n'));
+                        setFormError(null);
+                        setBulkFeedback(formatBulkSummary(result));
+                      }
+                    }
+                  }}
                   placeholder={`Part 1 Intro | https://drive.google.com/file/d/.../view\nPart 2 Lesson | https://drive.google.com/file/d/.../view\nhttps://drive.google.com/file/d/.../view`}
                   className="w-full rounded-lg border border-navy-200/80 bg-white px-3 py-2.5 font-mono text-xs leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-500/20"
                 />
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                   <p className="text-[11px] text-slate-500">
-                    Tip: You can add optional titles using <code className="font-mono">Title | link</code>. Make sure each video in Drive is set to <strong>Anyone with the link</strong>.
+                    Links auto-add to the list on paste! Optional format: <code className="font-mono">Title | link</code>. Make sure each video in Drive is <strong>Anyone with the link</strong>.
                   </p>
                   <button
                     type="button"
@@ -824,7 +869,7 @@ export function CreateLinkPanel({
                   {playlistItems.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => setPlaylistItems([])}
+                      onClick={() => onChangePlaylistItems([])}
                       className="text-xs font-medium text-slate-500 hover:text-red-700 cursor-pointer"
                     >
                       Clear list

@@ -13,7 +13,7 @@ import {
   Check,
   ListVideo,
 } from 'lucide-react';
-import { DriveVideoFile, SharedVideoLink } from '../types';
+import { DriveVideoFile, PlaylistVideoItem, SharedVideoLink } from '../types';
 import {
   formatDuration,
   formatFileSize,
@@ -31,7 +31,10 @@ interface DriveBrowserPanelProps {
   onRefresh: () => void;
   onReauth: () => void;
   onSelectForLink: (video: DriveVideoFile) => void;
-  onCreatePlaylist: (videos: DriveVideoFile[]) => void;
+  playlistItems: PlaylistVideoItem[];
+  onTogglePlaylistVideo: (video: DriveVideoFile) => void;
+  onClearPlaylist: () => void;
+  onOpenPlaylistBuilder: () => void;
   onGoToPasteLink: () => void;
 }
 
@@ -46,28 +49,21 @@ export function DriveBrowserPanel({
   onRefresh,
   onReauth,
   onSelectForLink,
-  onCreatePlaylist,
+  playlistItems,
+  onTogglePlaylistVideo,
+  onClearPlaylist,
+  onOpenPlaylistBuilder,
   onGoToPasteLink,
 }: DriveBrowserPanelProps) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<ShareFilter>('all');
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
-  const [playlistQueue, setPlaylistQueue] = useState<DriveVideoFile[]>([]);
 
   const playlistOrderById = useMemo(() => {
     const map = new Map<string, number>();
-    playlistQueue.forEach((v, idx) => map.set(v.id, idx + 1));
+    playlistItems.forEach((v, idx) => map.set(v.fileId, idx + 1));
     return map;
-  }, [playlistQueue]);
-
-  const togglePlaylistVideo = (video: DriveVideoFile) => {
-    setPlaylistQueue((prev) => {
-      const exists = prev.some((item) => item.id === video.id);
-      if (exists) return prev.filter((item) => item.id !== video.id);
-      if (prev.length >= 25) return prev;
-      return [...prev, video];
-    });
-  };
+  }, [playlistItems]);
 
   const linkCountByFileId = useMemo(() => {
     const map = new Map<string, number>();
@@ -233,33 +229,30 @@ export function DriveBrowserPanel({
       </div>
 
       {/* Selected Playlist Queue Bar */}
-      {playlistQueue.length > 0 && (
+      {playlistItems.length > 0 && (
         <div className="flex flex-col gap-3 rounded-xl border border-navy-300 bg-navy-800 px-5 py-3.5 text-white sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2.5 text-sm">
             <ListVideo className="h-4 w-4 shrink-0 text-navy-200" aria-hidden="true" />
             <span>
-              <strong>{playlistQueue.length}</strong>{' '}
-              {playlistQueue.length === 1 ? 'video' : 'videos'} added in order
+              <strong>{playlistItems.length}</strong>{' '}
+              {playlistItems.length === 1 ? 'video' : 'videos'} added to Video List
             </span>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setPlaylistQueue([])}
+              onClick={onClearPlaylist}
               className="inline-flex h-8 items-center rounded-lg border border-navy-600 px-3 text-xs font-medium text-white hover:bg-navy-700 cursor-pointer"
             >
               Clear
             </button>
             <button
               type="button"
-              onClick={() => {
-                onCreatePlaylist(playlistQueue);
-                setPlaylistQueue([]);
-              }}
+              onClick={onOpenPlaylistBuilder}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-3.5 text-xs font-semibold text-navy-900 hover:bg-navy-50 cursor-pointer"
             >
               <ListVideo className="h-3.5 w-3.5" aria-hidden="true" />
-              Create Playlist Link
+              Open Video List
             </button>
           </div>
         </div>
@@ -417,7 +410,7 @@ export function DriveBrowserPanel({
 
                     <button
                       type="button"
-                      onClick={() => togglePlaylistVideo(video)}
+                      onClick={() => onTogglePlaylistVideo(video)}
                       title={
                         playlistOrderById.has(video.id)
                           ? `In playlist (#${playlistOrderById.get(video.id)}) — click to remove`
