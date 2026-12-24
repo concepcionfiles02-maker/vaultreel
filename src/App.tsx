@@ -66,6 +66,11 @@ export default function App() {
 
   const [selectedDriveVideo, setSelectedDriveVideo] = useState<DriveVideoFile | null>(null);
   const [playlistItems, setPlaylistItems] = useState<PlaylistVideoItem[]>([]);
+  const [playlistPreset, setPlaylistPreset] = useState<{
+    title: string;
+    folder?: string;
+    nonce: number;
+  } | null>(null);
   const [shareModalLink, setShareModalLink] = useState<SharedVideoLink | null>(null);
   const [previewToken, setPreviewToken] = useState<string | null>(null);
 
@@ -155,6 +160,7 @@ export default function App() {
     setDriveAuthExpired(false);
     setSelectedDriveVideo(null);
     setPlaylistItems([]);
+    setPlaylistPreset(null);
     setShareModalLink(null);
     setPreviewToken(null);
     setNeedsAuth(true);
@@ -285,6 +291,30 @@ export default function App() {
       }
       return next;
     });
+  }, []);
+
+  const handleAutoListFolder = useCallback((folderName: string, folderVideos: DriveVideoFile[]) => {
+    if (folderVideos.length === 0) return;
+    const sorted = [...folderVideos]
+      .sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
+      )
+      .slice(0, 25);
+
+    const nextItems: PlaylistVideoItem[] = sorted.map((video, idx) => {
+      const stripped = video.name.replace(/\.[^/.]+$/, '').trim();
+      const title = (stripped || video.name.trim() || `Video ${idx + 1}`).slice(0, 100);
+      return { fileId: video.id, title };
+    });
+
+    setPlaylistItems(nextItems);
+    setSelectedDriveVideo(null);
+    setPlaylistPreset({
+      title: folderName.slice(0, 140),
+      folder: folderName !== 'Root / Unfiled' ? folderName.slice(0, 40) : undefined,
+      nonce: Date.now(),
+    });
+    setActiveTab('create');
   }, []);
 
   const handleImportLinks = (imported: SharedVideoLink[]) => {
@@ -503,6 +533,7 @@ export default function App() {
             playlistItems={playlistItems}
             onTogglePlaylistVideo={handleTogglePlaylistVideo}
             onAddFolderToPlaylist={handleAddFolderToPlaylist}
+            onAutoListFolder={handleAutoListFolder}
             onClearPlaylist={() => setPlaylistItems([])}
             onOpenPlaylistBuilder={() => {
               setSelectedDriveVideo(null);
@@ -537,6 +568,7 @@ export default function App() {
           <CreateLinkPanel
             selectedDriveVideo={selectedDriveVideo}
             playlistItems={playlistItems}
+            playlistPreset={playlistPreset}
             folders={customFolders}
             settings={settings}
             onChangePlaylistItems={setPlaylistItems}

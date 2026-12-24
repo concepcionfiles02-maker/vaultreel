@@ -42,6 +42,11 @@ import {
 interface CreateLinkPanelProps {
   selectedDriveVideo: DriveVideoFile | null;
   playlistItems: PlaylistVideoItem[];
+  playlistPreset?: {
+    title: string;
+    folder?: string;
+    nonce: number;
+  } | null;
   folders: string[];
   settings: AdminSettings;
   onChangePlaylistItems: (next: PlaylistVideoItem[]) => void;
@@ -78,6 +83,7 @@ function cleanVideoTitle(name: string): string {
 export function CreateLinkPanel({
   selectedDriveVideo,
   playlistItems,
+  playlistPreset,
   folders,
   settings,
   onChangePlaylistItems,
@@ -135,6 +141,18 @@ export function CreateLinkPanel({
       setCopyFailedMsg(null);
     }
   }, [selectedDriveVideo]);
+
+  useEffect(() => {
+    if (!playlistPreset) return;
+    setMode('playlist');
+    setPlaylistTitle(playlistPreset.title);
+    if (playlistPreset.folder) {
+      setFolder(playlistPreset.folder);
+    }
+    setCreatedLink(null);
+    setFormError(null);
+    setCopyFailedMsg(null);
+  }, [playlistPreset]);
 
   const parsedDrive = useMemo(() => parseDriveUrl(driveUrl), [driveUrl]);
 
