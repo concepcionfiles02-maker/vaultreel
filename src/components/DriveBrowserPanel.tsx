@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Search,
   RefreshCw,
@@ -8,12 +8,15 @@ import {
   ExternalLink,
   AlertCircle,
   Link2,
+  Folder,
   FolderOpen,
   ListPlus,
   Check,
   ListVideo,
+  ChevronRight,
+  ArrowLeft,
 } from 'lucide-react';
-import { DriveVideoFile, PlaylistVideoItem, SharedVideoLink } from '../types';
+import { DriveFolder, DriveVideoFile, PlaylistVideoItem, SharedVideoLink } from '../types';
 import {
   formatDuration,
   formatFileSize,
@@ -24,6 +27,7 @@ import { formatShortDate } from '../lib/shareUrl';
 
 interface DriveBrowserPanelProps {
   videos: DriveVideoFile[];
+  folders: DriveFolder[];
   isLoading: boolean;
   error: string | null;
   authExpired: boolean;
@@ -33,6 +37,7 @@ interface DriveBrowserPanelProps {
   onSelectForLink: (video: DriveVideoFile) => void;
   playlistItems: PlaylistVideoItem[];
   onTogglePlaylistVideo: (video: DriveVideoFile) => void;
+  onAddFolderToPlaylist: (videos: DriveVideoFile[]) => void;
   onClearPlaylist: () => void;
   onOpenPlaylistBuilder: () => void;
   onGoToPasteLink: () => void;
@@ -42,6 +47,7 @@ type ShareFilter = 'all' | 'shared' | 'restricted';
 
 export function DriveBrowserPanel({
   videos,
+  folders,
   isLoading,
   error,
   authExpired,
@@ -51,13 +57,73 @@ export function DriveBrowserPanel({
   onSelectForLink,
   playlistItems,
   onTogglePlaylistVideo,
+  onAddFolderToPlaylist,
   onClearPlaylist,
   onOpenPlaylistBuilder,
   onGoToPasteLink,
 }: DriveBrowserPanelProps) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<ShareFilter>('all');
+  const [activeFolderId, setActiveFolderId] = useState<string>('all');
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
+
+  const folderById = useMemo(() => {
+    const map = new Map<string, DriveFolder>();
+    for (const folder of folders) {
+      map.set(folder.id, folder);
+    }
+    return map;
+  }, [folders]);
+
+  const { populatedFolders, unfiledVideos } = useMemo(() => {
+    const counts = new Map<string, number>();
+    const unfiled: DriveVideoFile[] = [];
+
+    for (const video of videos) {
+      const matchedParent = video.parents?.find((pid) => folderById.has(pid));
+      if (matchedParent) {
+        counts.set(matchedParent, (counts.get(matchedParent) || 0) + 1);
+      } else {
+        unfiled.push(video);
+      }
+    }
+
+    const list = folders
+      .filter((f) => (counts.get(f.id) || 0) > 0)
+      .map((f) => ({
+        ...f,
+        videoCount: counts.get(f.id) || 0,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+
+    return { populatedFolders: list, unfiledVideos: unfiled };
+  }, [videos, folders, folderById]);
+
+  // Reset invalid folder selection after Drive refresh
+  useEffect(() => {
+    if (activeFolderId === 'all') return;
+    if (activeFolderId === 'unfiled') {
+      if (unfiledVideos.length === 0) setActiveFolderId('all');
+      return;
+    }
+    if (!populatedFolders.some((f) => f.id === activeFolderId)) {
+      setActiveFolderId('all');
+    }
+  }, [activeFolderId, populatedFolders, unfiledVideos.length]);
+
+  const activeFolderMeta = useMemo(() => {
+    if (activeFolderId === 'all') return null;
+    if (activeFolderId === 'unfiled') {
+      return { id: 'unfiled', name: 'Root / Unfiled', videoCount: unfiledVideos.length };
+    }
+    return populatedFolders.find((f) => f.id === activeFolderId) || null;
+  }, [activeFolderId, populatedFolders, unfiledVideos.length]);
+
+  const folderScopedVideos = useMemo(() => {
+    if (activeFolderId === 'all') return videos;
+    if (activeFolderId === 'unfiled') return unfiledVideos;
+    return videos.filter((video) => video.parents?.includes(activeFolderId));
+  }, [videos, unfiledVideos, activeFolderId]);
 
   const playlistOrderById = useMemo(() => {
     const map = new Map<string, number>();
@@ -82,22 +148,28 @@ export function DriveBrowserPanel({
     }
     return {
       total: videos.length,
+      folders: populatedFolders.length,
       shared: sharedCount,
       restricted: restrictedCount,
       linksCreated: savedLinks.length,
     };
-  }, [videos, savedLinks.length]);
+  }, [videos, populatedFolders.length, savedLinks.length]);
 
   const filteredVideos = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return videos.filter((video) => {
+    return folderScopedVideos.filter((video) => {
       const anyone = isSharedAnyoneWithLink(video);
       if (filter === 'shared' && !anyone) return false;
       if (filter === 'restricted' && anyone) return false;
       if (q && !video.name.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [videos, search, filter]);
+  }, [folderScopedVideos, search, filter]);
+
+  const getVideoFolderName = (video: DriveVideoFile): string | null => {
+    const pid = video.parents?.find((id) => folderById.has(id));
+    return pid ? folderById.get(pid)?.name || null : null;
+  };
 
   return (
     <div className="space-y-6 animate-vault-in">
@@ -145,6 +217,12 @@ export function DriveBrowserPanel({
           </p>
         </div>
         <div className="bg-white px-5 py-4">
+          <p className="text-xs text-slate-500">Folders</p>
+          <p className="mt-1 font-display text-2xl font-semibold text-navy-800 tabular-nums">
+            {isLoading && videos.length === 0 ? '—' : stats.folders}
+          </p>
+        </div>
+        <div className="bg-white px-5 py-4">
           <p className="text-xs text-slate-500">Anyone with link</p>
           <p className="mt-1 font-display text-2xl font-semibold text-emerald-700 tabular-nums">
             {isLoading && videos.length === 0 ? '—' : stats.shared}
@@ -154,12 +232,6 @@ export function DriveBrowserPanel({
           <p className="text-xs text-slate-500">Restricted</p>
           <p className="mt-1 font-display text-2xl font-semibold text-amber-700 tabular-nums">
             {isLoading && videos.length === 0 ? '—' : stats.restricted}
-          </p>
-        </div>
-        <div className="bg-white px-5 py-4">
-          <p className="text-xs text-slate-500">PIN links saved</p>
-          <p className="mt-1 font-display text-2xl font-semibold text-slate-900 tabular-nums">
-            {stats.linksCreated}
           </p>
         </div>
       </div>
@@ -188,6 +260,103 @@ export function DriveBrowserPanel({
         </div>
       )}
 
+      {/* Google Drive Folders Organization */}
+      {!isLoading && populatedFolders.length > 0 && (
+        <section aria-label="Google Drive folders" className="space-y-3">
+          {activeFolderMeta ? (
+            <div className="flex flex-col gap-3 rounded-xl border border-navy-200/80 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveFolderId('all')}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-navy-200/80 bg-navy-50/70 px-2.5 text-xs font-medium text-navy-800 hover:bg-navy-100 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  All folders
+                </button>
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                <div className="flex items-center gap-2 min-w-0">
+                  <FolderOpen className="h-4 w-4 shrink-0 text-navy-700" aria-hidden="true" />
+                  <span className="truncate font-display text-sm font-semibold text-slate-900">
+                    {activeFolderMeta.name}
+                  </span>
+                  <span className="text-xs text-slate-500 whitespace-nowrap tabular-nums">
+                    {activeFolderMeta.videoCount}{' '}
+                    {activeFolderMeta.videoCount === 1 ? 'video' : 'videos'}
+                  </span>
+                </div>
+              </div>
+
+              {folderScopedVideos.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onAddFolderToPlaylist(folderScopedVideos)}
+                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-navy-700 px-3 text-xs font-medium text-white hover:bg-navy-800 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+                >
+                  <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  Add folder to Video List
+                </button>
+              )}
+            </div>
+          ) : (
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Folders in Google Drive
+                </h2>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  {populatedFolders.length} {populatedFolders.length === 1 ? 'folder' : 'folders'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                {populatedFolders.map((folder) => (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    onClick={() => setActiveFolderId(folder.id)}
+                    className="group flex items-center gap-3 rounded-xl border border-navy-200/80 bg-white px-4 py-3 text-left transition-colors hover:border-navy-400 hover:bg-navy-50/40 cursor-pointer"
+                  >
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-navy-100 text-navy-700 transition-colors group-hover:bg-navy-700 group-hover:text-white">
+                      <Folder className="h-4 w-4" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold text-slate-900">
+                        {folder.name}
+                      </p>
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        {folder.videoCount} {folder.videoCount === 1 ? 'video' : 'videos'}
+                      </p>
+                    </div>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 group-hover:text-navy-600" aria-hidden="true" />
+                  </button>
+                ))}
+
+                {unfiledVideos.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveFolderId('unfiled')}
+                    className="group flex items-center gap-3 rounded-xl border border-navy-200/80 bg-white px-4 py-3 text-left transition-colors hover:border-navy-400 hover:bg-navy-50/40 cursor-pointer"
+                  >
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-600 transition-colors group-hover:bg-slate-700 group-hover:text-white">
+                      <Film className="h-4 w-4" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold text-slate-900">
+                        Root / Unfiled
+                      </p>
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        {unfiledVideos.length} {unfiledVideos.length === 1 ? 'video' : 'videos'}
+                      </p>
+                    </div>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 group-hover:text-slate-600" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Search & Filter Toolbar */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="relative flex-1 max-w-md">
@@ -199,7 +368,11 @@ export function DriveBrowserPanel({
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search videos in Google Drive…"
+            placeholder={
+              activeFolderMeta
+                ? `Search videos in ${activeFolderMeta.name}…`
+                : 'Search videos in Google Drive…'
+            }
             className="h-10 w-full rounded-lg border border-navy-200/80 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-500/20"
           />
         </div>
@@ -377,6 +550,20 @@ export function DriveBrowserPanel({
                       </>
                     )}
                   </div>
+
+                  {activeFolderId === 'all' && getVideoFolderName(video) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const pid = video.parents?.find((id) => folderById.has(id));
+                        if (pid) setActiveFolderId(pid);
+                      }}
+                      className="mt-2 inline-flex w-fit max-w-full items-center gap-1 text-xs text-navy-700 hover:text-navy-900 cursor-pointer"
+                    >
+                      <Folder className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{getVideoFolderName(video)}</span>
+                    </button>
+                  )}
 
                   {/* Sharing state (text + icon, never color alone, no pill) */}
                   <div className="mt-3 flex items-center gap-1.5 text-xs">

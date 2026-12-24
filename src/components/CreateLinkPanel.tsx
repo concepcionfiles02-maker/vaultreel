@@ -42,6 +42,7 @@ import {
 interface CreateLinkPanelProps {
   selectedDriveVideo: DriveVideoFile | null;
   playlistItems: PlaylistVideoItem[];
+  folders: string[];
   settings: AdminSettings;
   onChangePlaylistItems: (next: PlaylistVideoItem[]) => void;
   onClearSelected: () => void;
@@ -77,6 +78,7 @@ function cleanVideoTitle(name: string): string {
 export function CreateLinkPanel({
   selectedDriveVideo,
   playlistItems,
+  folders,
   settings,
   onChangePlaylistItems,
   onClearSelected,
@@ -106,6 +108,7 @@ export function CreateLinkPanel({
   const [publicLabel, setPublicLabel] = useState('');
   const [note, setNote] = useState('');
   const [watermark, setWatermark] = useState('');
+  const [folder, setFolder] = useState('');
   const [expiryPreset, setExpiryPreset] = useState<ExpirationPreset>('never');
   const [customExpiry, setCustomExpiry] = useState('');
 
@@ -336,6 +339,7 @@ export function CreateLinkPanel({
           cleanPin
         );
 
+        const cleanFolder = folder.trim().slice(0, 40) || undefined;
         const newLink: SharedVideoLink = {
           id: generateId('lnk'),
           fileId: parsedDrive.fileId,
@@ -349,6 +353,7 @@ export function CreateLinkPanel({
           createdAt,
           expiresAt,
           sourceUrl: parsedDrive.canonicalUrl || driveUrl.trim(),
+          folder: cleanFolder,
         };
 
         onLinkCreated(newLink);
@@ -405,6 +410,7 @@ export function CreateLinkPanel({
         cleanPin
       );
 
+      const cleanFolder = folder.trim().slice(0, 40) || undefined;
       const newLink: SharedVideoLink = {
         id: generateId('pl'),
         fileId: normalizedItems[0].fileId,
@@ -420,6 +426,7 @@ export function CreateLinkPanel({
         sourceUrl: buildSafeDriveViewUrl(normalizedItems[0].fileId) || '',
         playlistCount: normalizedItems.length,
         playlist: normalizedItems,
+        folder: cleanFolder,
       };
 
       onLinkCreated(newLink);
@@ -1079,22 +1086,53 @@ export function CreateLinkPanel({
             </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="viewer-note-input"
-              className="block text-xs font-medium text-slate-700 mb-1.5"
-            >
-              Note for viewer (optional)
-            </label>
-            <textarea
-              id="viewer-note-input"
-              rows={2}
-              maxLength={400}
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="Optional instructions or message shown below the video."
-              className="w-full rounded-lg border border-navy-200/80 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-500/20"
-            />
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="link-folder-input"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Save to folder (optional)
+              </label>
+              <input
+                id="link-folder-input"
+                type="text"
+                list="vaultreel-folder-options"
+                maxLength={40}
+                value={folder}
+                onChange={(e) => setFolder(e.target.value)}
+                placeholder="Pick existing or type new folder name"
+                className="h-10 w-full rounded-lg border border-navy-200/80 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-500/20"
+              />
+              {folders.length > 0 && (
+                <datalist id="vaultreel-folder-options">
+                  {folders.map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
+              )}
+              <p className="mt-1 text-[11px] text-slate-500">
+                Organizes this link inside your Saved Links tab.
+              </p>
+            </div>
+
+            <div>
+              <label
+                htmlFor="viewer-note-input"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Note for viewer (optional)
+              </label>
+              <textarea
+                id="viewer-note-input"
+                rows={2}
+                maxLength={400}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Optional instructions or message shown below the video."
+                className="w-full rounded-lg border border-navy-200/80 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-navy-600 focus:outline-none focus:ring-2 focus:ring-navy-500/20"
+              />
+            </div>
           </div>
 
           {formError && (

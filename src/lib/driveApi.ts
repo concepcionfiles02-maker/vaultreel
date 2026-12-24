@@ -1,4 +1,4 @@
-import { DriveVideoFile } from '../types';
+import { DriveFolder, DriveVideoFile } from '../types';
 import { DRIVE_FILE_ID_REGEX } from './drive';
 
 export class DriveAuthError extends Error {
@@ -31,7 +31,7 @@ export async function listDriveVideos(
   const params = new URLSearchParams({
     q: filters.join(' and '),
     fields:
-      'files(id,name,mimeType,size,modifiedTime,thumbnailLink,videoMediaMetadata,webViewLink,shared,permissions(type,role))',
+      'files(id,name,mimeType,size,modifiedTime,thumbnailLink,videoMediaMetadata,webViewLink,parents,shared,permissions(type,role))',
     pageSize: '100',
     orderBy: 'modifiedTime desc',
     includeItemsFromAllDrives: 'true',
@@ -86,7 +86,7 @@ export async function fetchDriveVideoById(
 
   const params = new URLSearchParams({
     fields:
-      'id,name,mimeType,size,modifiedTime,thumbnailLink,videoMediaMetadata,webViewLink,shared,permissions(type,role)',
+      'id,name,mimeType,size,modifiedTime,thumbnailLink,videoMediaMetadata,webViewLink,parents,shared,permissions(type,role)',
     supportsAllDrives: 'true',
   });
 
@@ -116,6 +116,47 @@ export async function fetchDriveVideoById(
     return null;
   }
   return item;
+}
+
+/**
+ * Fetches folder names from the signed-in user's Google Drive so videos can be browsed by folder.
+ */
+export async function listDriveFolders(accessToken: string): Promise<DriveFolder[]> {
+  const params = new URLSearchParams({
+    q: "mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+    fields: 'files(id,name,parents)',
+    pageSize: '200',
+    orderBy: 'name',
+    includeItemsFromAllDrives: 'true',
+    supportsAllDrives: 'true',
+  });
+
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+
+  if (res.status === 401) {
+    throw new DriveAuthError();
+  }
+
+  if (!res.ok) {
+    return [];
+  }
+
+  const data = (await res.json()) as { files?: unknown };
+  if (!Array.isArray(data.files)) return [];
+
+  return data.files.filter((raw): raw is DriveFolder => {
+    if (!raw || typeof raw !== 'object') return false;
+    const item = raw as Record<string, unknown>;
+    return (
+      typeof item.id === 'string' &&
+      DRIVE_FILE_ID_REGEX.test(item.id) &&
+      typeof item.name === 'string'
+    );
+  });
 }
 
 export function formatFileSize(sizeBytes?: string): string {

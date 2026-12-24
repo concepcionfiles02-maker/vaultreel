@@ -4,6 +4,7 @@ import { DRIVE_FILE_ID_REGEX } from './drive';
 const LINKS_KEY = 'vaultreel_links_v1';
 const SETTINGS_KEY = 'vaultreel_settings_v1';
 const ADMIN_LOCK_KEY = 'vaultreel_admin_lock_v1';
+const FOLDERS_KEY = 'vaultreel_folders_v1';
 
 export const DEFAULT_SETTINGS: AdminSettings = {
   rememberPins: true,
@@ -81,6 +82,10 @@ function sanitizeLink(raw: unknown): SharedVideoLink | null {
     sourceUrl: `https://drive.google.com/file/d/${item.fileId}/view?usp=sharing`,
     playlistCount,
     playlist,
+    folder:
+      typeof item.folder === 'string' && item.folder.trim().length > 0
+        ? item.folder.trim().slice(0, 40)
+        : undefined,
   };
 }
 
@@ -104,6 +109,36 @@ export function saveLinks(links: SharedVideoLink[]): void {
     localStorage.setItem(LINKS_KEY, JSON.stringify(links.slice(0, 200)));
   } catch {
     // Ignore storage quota failures gracefully
+  }
+}
+
+export function loadFolders(): string[] {
+  try {
+    const raw = localStorage.getItem(FOLDERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const item of parsed) {
+      if (typeof item !== 'string') continue;
+      const clean = item.trim().slice(0, 40);
+      const key = clean.toLowerCase();
+      if (!clean || seen.has(key)) continue;
+      seen.add(key);
+      result.push(clean);
+    }
+    return result.slice(0, 50);
+  } catch {
+    return [];
+  }
+}
+
+export function saveFolders(folders: string[]): void {
+  try {
+    localStorage.setItem(FOLDERS_KEY, JSON.stringify(folders.slice(0, 50)));
+  } catch {
+    // Ignore storage failures
   }
 }
 

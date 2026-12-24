@@ -9,6 +9,7 @@ import { Loader2, Plus, LogOut } from 'lucide-react';
 import {
   AdminSettings,
   AdminTab,
+  DriveFolder,
   DriveVideoFile,
   PlaylistVideoItem,
   SharedVideoLink,
@@ -19,10 +20,12 @@ import {
   initAuth,
   logout,
 } from './lib/firebaseAuth';
-import { DriveAuthError, listDriveVideos } from './lib/driveApi';
+import { DriveAuthError, listDriveFolders, listDriveVideos } from './lib/driveApi';
 import {
+  loadFolders,
   loadLinks,
   loadSettings,
+  saveFolders,
   saveLinks,
   saveSettings,
 } from './lib/storage';
@@ -52,11 +55,13 @@ export default function App() {
   // Admin navigation & data state
   const [activeTab, setActiveTab] = useState<AdminTab>('drive');
   const [driveVideos, setDriveVideos] = useState<DriveVideoFile[]>([]);
+  const [driveFolders, setDriveFolders] = useState<DriveFolder[]>([]);
   const [isLoadingDrive, setIsLoadingDrive] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
   const [driveAuthExpired, setDriveAuthExpired] = useState(false);
 
   const [savedLinks, setSavedLinks] = useState<SharedVideoLink[]>(() => loadLinks());
+  const [customFolders, setCustomFolders] = useState<string[]>(() => loadFolders());
   const [settings, setSettings] = useState<AdminSettings>(() => loadSettings());
 
   const [selectedDriveVideo, setSelectedDriveVideo] = useState<DriveVideoFile | null>(null);
@@ -69,8 +74,12 @@ export default function App() {
     setDriveError(null);
     setDriveAuthExpired(false);
     try {
-      const files = await listDriveVideos(tokenToUse);
+      const [files, folders] = await Promise.all([
+        listDriveVideos(tokenToUse),
+        listDriveFolders(tokenToUse),
+      ]);
       setDriveVideos(files);
+      setDriveFolders(folders);
     } catch (err) {
       if (err instanceof DriveAuthError) {
         setDriveAuthExpired(true);
@@ -141,6 +150,7 @@ export default function App() {
     setUser(null);
     setAccessToken(null);
     setDriveVideos([]);
+    setDriveFolders([]);
     setDriveError(null);
     setDriveAuthExpired(false);
     setSelectedDriveVideo(null);
@@ -152,9 +162,81 @@ export default function App() {
     setAuthNotice(null);
   };
 
-  const handleLinkCreated = (link: SharedVideoLink) => {
+  const handleCreateFolder = useCallback((rawName: string): string | null => {
+    const clean = rawName.trim().slice(0, 40);
+    if (!clean) return null;
+    const existing = customFolders.find((f) => f.toLowerCase() === clean.toLowerCase());
+    if (existing) return existing;
+    setCustomFolders((prev) => {
+      if (prev.some((f) => f.toLowerCase() === clean.toLowerCase())) return prev;
+      if (prev.length >= 50) return prev;
+      const next = [...prev, clean].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      saveFolders(next);
+      return next;
+    });
+    return clean;
+  }, [customFolders]);
+
+  const handleRenameFolder = useCallback((oldName: string, rawNewName: string): boolean => {
+    const clean = rawNewName.trim().slice(0, 40);
+    if (!clean) return false;
+    const isSame = oldName.toLowerCase() === clean.toLowerCase();
+    const conflict = customFolders.some(
+      (f) => f.toLowerCase() === clean.toLowerCase() && f !== oldName
+    );
+    if (conflict) return false;
+
+    setCustomFolders((prev) => {
+      const next = prev
+        .map((f) => (f === oldName ? clean : f))
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      saveFolders(next);
+      return next;
+    });
+    if (!isSame || oldName !== clean) {
+      setSavedLinks((prev) => {
+        const next = prev.map((item) =>
+          item.folder === oldName ? { ...item, folder: clean } : item
+        );
+        saveLinks(next);
+        return next;
+      });
+    }
+    return true;
+  }, [customFolders]);
+
+  const handleDeleteFolder = useCallback((folderName: string) => {
+    setCustomFolders((prev) => {
+      const next = prev.filter((f) => f !== folderName);
+      saveFolders(next);
+      return next;
+    });
+    // Only unfile links inside the removed folder; never delete the links themselves
     setSavedLinks((prev) => {
-      const next = [link, ...prev].slice(0, 200);
+      const next = prev.map((item) =>
+        item.folder === folderName ? { ...item, folder: undefined } : item
+      );
+      saveLinks(next);
+      return next;
+    });
+  }, []);
+
+  const handleMoveLinkToFolder = useCallback((linkId: string, folderName?: string) => {
+    const clean = folderName?.trim().slice(0, 40) || undefined;
+    setSavedLinks((prev) => {
+      const next = prev.map((item) =>
+        item.id === linkId ? { ...item, folder: clean } : item
+      );
+      saveLinks(next);
+      return next;
+    });
+  }, []);
+
+  const handleLinkCreated = (link: SharedVideoLink) => {
+    const resolvedFolder = link.folder ? handleCreateFolder(link.folder) || undefined : undefined;
+    const savedLink = resolvedFolder !== link.folder ? { ...link, folder: resolvedFolder } : link;
+    setSavedLinks((prev) => {
+      const next = [savedLink, ...prev].slice(0, 200);
       saveLinks(next);
       return next;
     });
@@ -185,7 +267,46 @@ export default function App() {
     });
   }, []);
 
+  const handleAddFolderToPlaylist = useCallback((videosToAdd: DriveVideoFile[]) => {
+    if (videosToAdd.length === 0) return;
+    const sorted = [...videosToAdd].sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
+    );
+    setPlaylistItems((prev) => {
+      const seen = new Set(prev.map((item) => item.fileId));
+      const next = [...prev];
+      for (const video of sorted) {
+        if (next.length >= 25) break;
+        if (seen.has(video.id)) continue;
+        seen.add(video.id);
+        const stripped = video.name.replace(/\.[^/.]+$/, '').trim();
+        const title = (stripped || video.name.trim() || `Video ${next.length + 1}`).slice(0, 100);
+        next.push({ fileId: video.id, title });
+      }
+      return next;
+    });
+  }, []);
+
   const handleImportLinks = (imported: SharedVideoLink[]) => {
+    const importedFolders = imported
+      .map((l) => l.folder?.trim())
+      .filter((f): f is string => Boolean(f));
+    if (importedFolders.length > 0) {
+      setCustomFolders((prev) => {
+        const seen = new Set(prev.map((f) => f.toLowerCase()));
+        const next = [...prev];
+        for (const f of importedFolders) {
+          const clean = f.slice(0, 40);
+          if (!seen.has(clean.toLowerCase()) && next.length < 50) {
+            seen.add(clean.toLowerCase());
+            next.push(clean);
+          }
+        }
+        next.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+        saveFolders(next);
+        return next;
+      });
+    }
     setSavedLinks((prev) => {
       const seen = new Set(prev.map((l) => l.token));
       const merged = [...prev];
@@ -362,6 +483,7 @@ export default function App() {
         {activeTab === 'drive' && (
           <DriveBrowserPanel
             videos={driveVideos}
+            folders={driveFolders}
             isLoading={isLoadingDrive}
             error={driveError}
             authExpired={driveAuthExpired}
@@ -380,6 +502,7 @@ export default function App() {
             }}
             playlistItems={playlistItems}
             onTogglePlaylistVideo={handleTogglePlaylistVideo}
+            onAddFolderToPlaylist={handleAddFolderToPlaylist}
             onClearPlaylist={() => setPlaylistItems([])}
             onOpenPlaylistBuilder={() => {
               setSelectedDriveVideo(null);
@@ -395,6 +518,11 @@ export default function App() {
         {activeTab === 'library' && (
           <LibraryPanel
             links={savedLinks}
+            folders={customFolders}
+            onCreateFolder={handleCreateFolder}
+            onRenameFolder={handleRenameFolder}
+            onDeleteFolder={handleDeleteFolder}
+            onMoveLinkToFolder={handleMoveLinkToFolder}
             onDelete={handleDeleteLink}
             onShare={(link) => setShareModalLink(link)}
             onPreview={(token) => setPreviewToken(token)}
@@ -409,6 +537,7 @@ export default function App() {
           <CreateLinkPanel
             selectedDriveVideo={selectedDriveVideo}
             playlistItems={playlistItems}
+            folders={customFolders}
             settings={settings}
             onChangePlaylistItems={setPlaylistItems}
             onClearSelected={() => setSelectedDriveVideo(null)}

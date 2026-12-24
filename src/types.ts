@@ -44,6 +44,14 @@ export interface SharedVideoLink {
   /** Optional count & ordered items for saved playlist links */
   playlistCount?: number;
   playlist?: PlaylistVideoItem[];
+  /** Optional local admin folder name for organizing saved links */
+  folder?: string;
+}
+
+export interface DriveFolder {
+  id: string;
+  name: string;
+  parents?: string[];
 }
 
 export interface DrivePermission {
@@ -59,6 +67,7 @@ export interface DriveVideoFile {
   modifiedTime?: string;
   thumbnailLink?: string;
   webViewLink?: string;
+  parents?: string[];
   shared?: boolean;
   permissions?: DrivePermission[];
   videoMediaMetadata?: {
